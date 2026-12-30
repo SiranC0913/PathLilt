@@ -1,8 +1,8 @@
 # PathLilt 原生入口
 
-`0.6.0-rc.5` 是面向 Windows x64 的 C17 发布候选版，只支持当前正在运行的 Everything 1.5，通过 SDK3 命名管道访问指定实例的当前索引。它不适用于其他操作系统或架构、Everything 1.4、离线索引或未运行实例；不递归磁盘，也不维护独立索引。除 RC2 引入、RC3 扩展的年份过滤在本地判定文件名年份外，查询表达式与排序均由 Everything 执行。
+`0.6.0-rc.6` 是面向 Windows x64 的 C17 发布候选版，只支持当前正在运行的 Everything 1.5，通过 SDK3 命名管道访问指定实例的当前索引。它不适用于其他操作系统或架构、Everything 1.4、离线索引或未运行实例；不递归磁盘，也不维护独立索引。除 RC2 引入、RC3 扩展的年份过滤在本地判定文件名年份外，查询表达式与排序均由 Everything 执行。
 
-`0.6.0-rc.5` 更新版本字符串，完整继承 `0.6.0-rc.3` 的 CLI、JSONL Worker、旧查询与旧 `--aggregate`、小写 `intent`、精简输出、年份过滤和 `max_bytes` 输出上限协议，原生协议不变。RC3 引入的顶层 `name_year_in`/`name_year_not_in` 年份集合过滤及 CLI 选项 `--name-year-in LIST`/`--name-year-not-in LIST` 继续可用。所有查询的必填 `query` 不变。原生 Skill 见 [pathlilt/SKILL.md](../pathlilt/SKILL.md)。
+`0.6.0-rc.6` 更新版本字符串，并新增仅用于 JSONL Worker 的启动选项 `--normalize`。它完整继承 `0.6.0-rc.5` 的默认严格校验、旧查询、旧 `--aggregate`、CLI、小写 `intent`、精简输出、年份过滤和 `max_bytes` 输出上限协议；未启用 `--normalize` 时，请求、输出与报错均不变。RC3 引入的顶层 `name_year_in`/`name_year_not_in` 年份集合过滤及 CLI 选项 `--name-year-in LIST`/`--name-year-not-in LIST` 继续可用。所有查询的必填 `query` 不变。原生 Skill 见 [pathlilt/SKILL.md](../pathlilt/SKILL.md)。
 
 ## 命令与参数
 
@@ -10,7 +10,7 @@
 pathlilt.exe [--instance NAME] --query TEXT [年份过滤] [--max-bytes N] [--sort name|path|size|extension|modified|created] [--descending] [--limit 1..50000] [--offset 0..2147483647] [--include-meta] [--count-only]
 pathlilt.exe [--instance NAME] --query TEXT --aggregate [年份过滤] [--max-bytes N] [--group-by DIMS] [--rank largest|smallest|latest|oldest --top 1..50] [--group-limit 1..1000] [--scan-limit 1..250000]
 pathlilt.exe [--instance NAME] --query TEXT --intent INTENT [年份过滤] [--max-bytes N] [该 intent 允许的参数]
-pathlilt.exe [--instance NAME] --worker
+pathlilt.exe [--instance NAME] --worker [--normalize]
 pathlilt.exe --help | --version
 
 年份过滤: --name-year N (1900..2099) | --name-year-missing | --name-year-in LIST | --name-year-not-in LIST
@@ -18,7 +18,7 @@ pathlilt.exe --help | --version
 非聚合查询仅在启用年份过滤时可额外使用 --scan-limit 1..250000
 ~~~
 
-`--help` 和 `--version` 均单独使用。`--instance NAME` 只能用于启动，省略时连接默认实例；指定实例不可用时返回 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`，不回退默认实例。`--worker` 启动命令行只接受可选的 `--instance NAME`。所有查询模式均支持输出上限：CLI 用 `--max-bytes N`，Worker 在每个 JSONL 请求用 `max_bytes`，范围为整数 `128..16777216`，详见下文“错误与输出上限”。未启用年份过滤的普通搜索默认可命中目录；只查文件时可使用 `file:` 修饰符，如 `'file: ext:log'`。启用任一年份过滤后只命中文件。
+`--help` 和 `--version` 均单独使用。`--instance NAME` 只能用于启动，省略时连接默认实例；指定实例不可用时返回 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`，不回退默认实例。`--worker` 启动命令行只接受可选的 `--instance NAME` 和可选的 `--normalize`，因此可用 `--worker --normalize`、`--instance NAME --worker --normalize` 或 `--worker --instance NAME --normalize`。`--normalize` 不能单独使用，也不能与 `--query`、`--intent`、`--include-meta` 等其他查询选项同用。所有查询模式均支持输出上限：CLI 用 `--max-bytes N`，Worker 在每个 JSONL 请求用 `max_bytes`，范围为整数 `128..16777216`，详见下文“错误与输出上限”。未启用年份过滤的普通搜索默认可命中目录；只查文件时可使用 `file:` 修饰符，如 `'file: ext:log'`。启用任一年份过滤后只命中文件。
 
 ### 旧接口（保留）
 
@@ -46,7 +46,7 @@ CLI 使用无值的 `--aggregate` 开关。Worker 请求必须显式提供 JSON 
 
 ### Intent 路由
 
-`--intent INTENT` 与 JSONL `intent` 可选，值必须是下列小写字符串之一，大小写不符即拒绝。`query` 始终必填。**出现 `intent` 时，除 `query`、`intent`、`max_bytes`、年份过滤字段（及仅用于启动的 `--instance`）外，只允许出现下表列出的该 intent 参数。** 显式 `aggregate`、`count_only`、`sort`、`descending` 以及任何未列参数都会被拒绝，即使值为 `false` 或与默认值相同。所有 `intent` 都可与四种年份过滤字段组合；`count`、`paths`、`latest`、`largest` 这四种非聚合 intent 在启用年份过滤时额外允许 `scan_limit`。
+`--intent INTENT` 与 JSONL `intent` 可选，值必须是下列小写字符串之一，大小写不符即拒绝。`query` 始终必填。**默认严格校验下，出现 `intent` 时，除 `query`、`intent`、`max_bytes`、年份过滤字段（及仅用于启动的 `--instance`）外，只允许出现下表列出的该 intent 参数。** 显式 `aggregate`、`count_only`、`sort`、`descending` 以及任何未列参数都会被拒绝，即使值为 `false` 或与默认值相同。仅 RC6 的 `--worker --normalize` 会按下文“RC6 可选 Worker 归一化”对显式 `count`、`summary`、`groups`、`sizes`、`top` 忽略布尔 `include_meta:false`；默认 Worker、CLI、规范 Schema 和其他冲突不变。所有 `intent` 都可与四种年份过滤字段组合；`count`、`paths`、`latest`、`largest` 这四种非聚合 intent 在启用年份过滤时额外允许 `scan_limit`。
 
 | `intent` | 除上述公共项外允许的参数 | 行为与响应 |
 |---|---|---|
@@ -106,6 +106,41 @@ CLI 使用无值的 `--aggregate` 开关。Worker 请求必须显式提供 JSON 
 
 `0.6.0-rc.5` 更新对外版本字符串，原生协议与 `0.6.0-rc.3` 完全一致。CLI 参数、JSONL Worker 字段、请求校验、年份过滤、输出结构、错误码与退出码均不变，现有 RC3、RC4 调用无需调整。上方 RC3 年份集合过滤说明作为 RC3 变更历史保留，并继续适用于 RC5。
 
+## RC6 可选 Worker 归一化
+
+`0.6.0-rc.6` 新增仅用于 JSONL Worker 的启动选项 `--normalize`，可与 `--instance NAME` 同用。它只影响传入 Worker 的单行请求归一化，不增加或修改 CLI 查询参数、JSONL 请求字段、响应字段或规范 `request.schema.json`。省略 `--normalize` 的 `--worker` 仍是严格的默认模式，RC3、RC4、RC5 请求和报错不变。
+
+| 请求条件 | 默认 `--worker` | `--worker --normalize` |
+|---|---|---|
+| 显式 `intent` 为 `count`、`summary`、`groups`、`sizes` 或 `top`，且 `include_meta` 是布尔值 `false` | 拒绝 | 忽略该字段，结果等同请求中未写 `include_meta` |
+| 上述五种 `intent`，`include_meta` 是 `true` | 拒绝 | 仍拒绝 |
+| 上述五种 `intent`，`include_meta` 是 `0`、`1`、`"false"`、`null`、数组或对象 | 拒绝 | 仍拒绝 |
+| 上述五种 `intent` 同时带其他不允许的字段、缺少必填参数或参数越界 | 拒绝 | 仍拒绝，忽略 `include_meta:false` 不跳过其他校验 |
+| 显式 `intent` 为 `paths`、`latest` 或 `largest` | `include_meta` 可选布尔值；`false` 返回路径数组，`true` 返回分页对象 | 沿用原语义，不视为归一化冲突 |
+| 未给 `intent` 的旧请求，如 `aggregate:true` 或 `count_only:true` 与 `include_meta:false` 同用 | 按旧规则拒绝 | 仍拒绝 |
+
+归一化只删除显式五种 `intent` 下值为 `false` 的 `include_meta`，不会把 `include_meta:false` 当作开启元数据，也不会放宽 `aggregate`、`count_only`、`sort`、`descending`、必填 `group_by`/`top`、额外未知字段或 `max_bytes` 等边界。`--normalize` 是 Worker 进程的启动模式，不是请求字段，也不能出现在普通 `--query` CLI 或规范 Schema 中；严格模式仍拒绝上表所有原本冲突的请求。
+
+~~~powershell
+# 默认严格 Worker：以下请求会被拒绝
+& $exe --worker
+# 兼容模式：可与 --instance 组合，仍只按严格规则校验其余字段
+& $exe --instance 'WorkIndex' --worker --normalize
+& $exe --worker --normalize
+~~~
+
+向 `--worker --normalize` 输入的下列各行均合法，输出与删除各自 `include_meta:false` 后完全相同；同一行中的其他非法字段仍按严格规则报错。默认 Worker 会拒绝这些行：
+
+~~~json
+{"query":"file: ext:log","intent":"count","include_meta":false}
+{"query":"file: ext:log","intent":"summary","scan_limit":50000,"include_meta":false}
+{"query":"file: ext:log","intent":"groups","group_by":"extension","include_meta":false}
+{"query":"file: ext:log","intent":"sizes","group_by":"directory","include_meta":false}
+{"query":"file: ext:log","intent":"top","top":3,"rank":"latest","include_meta":false}
+~~~
+
+边界示例：`{"query":"file: ext:log","intent":"count","include_meta":true}`、`{"query":"file: ext:log","intent":"count","include_meta":0}`、`{"query":"file: ext:log","intent":"count","include_meta":false,"limit":50}` 以及 `{"query":"file: ext:log","aggregate":true,"include_meta":false}` 在归一化 Worker 中仍全部返回 `INVALID_ARGUMENT`。`paths`、`latest`、`largest` 的 `include_meta:false` 原本就合法，输出路径数组；只有五种原本不接收 `include_meta` 的显式 intent 使用此归一化例外。
+
 ## PowerShell 7 示例
 
 在仓库根目录完成构建与打包后运行，打包产物位于 `.\outputs\pathlilt\bin\pathlilt.exe`；安装、依赖与状态说明见根 [README.md](../README.md)，协议细节见 [协议速查](../pathlilt/references/queries.md)。以下命令只读取当前 Everything 索引，不附带实测结果：
@@ -138,7 +173,7 @@ Windows PowerShell 5.1 读取含非 ASCII 字符的输出时应显式按 UTF-8 �
 
 worker 的标准输入是 UTF-8 JSONL，每行一个 JSON 请求对象。标准输出也是 UTF-8，每行直接返回一个与命令行相同结构的结果，不加外层包装。某行出错时返回该行错误对象，随后继续处理下一行。
 
-请求只允许以下小写字段，严格区分类型。字符串不代替布尔值或数字，整数不接受浮点数或字符串，也不接受 `null`（集合数组中的 `null` 除外）。未给 `intent` 时按下表旧规则校验；给出 `intent` 时只允许上文 Intent 路由矩阵中该 intent 的字段。`name_year`、`name_year_missing` 是 RC2 年份过滤字段，`name_year_in`、`name_year_not_in` 是 RC3 年份集合过滤字段；四种字段均由两种请求模式共同接受。
+请求只允许以下小写字段，严格区分类型。字符串不代替布尔值或数字，整数不接受浮点数或字符串，也不接受 `null`（集合数组中的 `null` 除外）。默认模式下，未给 `intent` 时按下表旧规则校验；给出 `intent` 时只允许上文 Intent 路由矩阵中该 intent 的字段。仅以 `--worker --normalize` 启动时，显式 `count`、`summary`、`groups`、`sizes`、`top` 的布尔 `include_meta:false` 会被忽略，其余校验完全相同。`name_year`、`name_year_missing` 是 RC2 年份过滤字段，`name_year_in`、`name_year_not_in` 是 RC3 年份集合过滤字段；四种字段均由两种请求模式共同接受。
 
 | 字段 | 类型与约束 |
 |---|---|
@@ -151,7 +186,7 @@ worker 的标准输入是 UTF-8 JSONL，每行一个 JSON 请求对象。标准�
 | `descending` | 可选布尔值，默认 `false` |
 | `limit` | 可选 JSON 整数 `1..50000`，默认 `50` |
 | `offset` | 可选 JSON 整数 `0..2147483647`，默认 `0`，有效和不超过 `2147483647` |
-| `include_meta` | 可选布尔值，默认 `false` |
+| `include_meta` | 可选布尔值，默认 `false`。五种汇总/计数类显式 intent 默认拒绝该字段；仅 `--worker --normalize` 忽略布尔 `false`，不忽略 `true` 或其他类型 |
 | `count_only` | 可选布尔值，默认 `false`。为 `true` 时与显式 `limit`、`offset`、`include_meta` 互斥，即使后者的值是默认值或 `false` |
 | `aggregate` | 聚合时必填 JSON 布尔 `true`。省略时沿用原接口，此时不得携带 `group_by`、`rank`、`top`、`group_limit`；`scan_limit` 仅在同时启用 RC2 年份过滤时可用。字符串 `"true"`、数字 `1` 和 `null` 均不是 `true` |
 | `group_by` | 仅聚合可用。逗号分隔、无空格的小写字符串，取 `extension`、`directory`、`year`、`size_bucket`、`name_year` 的任意不重复组合。省略时不分组 |
@@ -159,7 +194,7 @@ worker 的标准输入是 UTF-8 JSONL，每行一个 JSON 请求对象。标准�
 | `top` | 仅聚合可用。JSON 整数 `1..50`。省略时为默认值 `0`，表示未指定。分组时每组 Top N，不分组时全局 Top N |
 | `group_limit` | 仅分组聚合可用。JSON 整数 `1..1000`，默认 `50`，只截断 `groups` 显示 |
 | `scan_limit` | 可选 JSON 整数 `1..250000`，默认 `100000`。聚合可用；非聚合仅在启用年份过滤时可用。年份过滤下是过滤前候选硬上限，超出返回 `SCAN_LIMIT_EXCEEDED` |
-| `intent` | 可选小写字符串：`count`、`paths`、`latest`、`largest`、`summary`、`groups`、`sizes`、`top`。出现时禁止显式 `aggregate`、`count_only`、`sort`、`descending` 及该 intent 未列参数，即使值为 `false` 或默认值。年份过滤字段对所有 intent 可用，非聚合 intent 在带年份过滤时可另用 `scan_limit` |
+| `intent` | 可选小写字符串：`count`、`paths`、`latest`、`largest`、`summary`、`groups`、`sizes`、`top`。出现时禁止显式 `aggregate`、`count_only`、`sort`、`descending` 及该 intent 未列参数，即使值为 `false` 或默认值；仅 `--worker --normalize` 对 `count`、`summary`、`groups`、`sizes`、`top` 额外忽略布尔 `include_meta:false`。年份过滤字段对所有 intent 可用，非聚合 intent 在带年份过滤时可另用 `scan_limit` |
 | `max_bytes` | 可选 JSON 整数 `128..16777216`，未指定不限；仅限制成功响应的 UTF-8 字节数，见下文“错误与输出上限” |
 
 未知字段、大小写不符、重复字段（即使值相同）、缺失 `query` 或类型错误都会被拒绝。`--instance` 只能在启动时指定，不能写入请求。每行上限为 65536 字节，按不含 LF 的字节数计算。
@@ -186,7 +221,7 @@ worker 的标准输入是 UTF-8 JSONL，每行一个 JSON 请求对象。标准�
 {"query":"ext:pdf","name_year_in":[2023,2025,null],"intent":"sizes","group_by":"extension","scan_limit":50000}
 ~~~
 
-PowerShell 7 中可将多行请求通过管道送给 `& $exe --worker --instance 'WorkIndex'`，示例见根 [README.md](../README.md)。
+PowerShell 7 中可将多行请求通过管道送给 `& $exe --instance 'WorkIndex' --worker`，需要上述 RC6 兼容归一化时改用 `& $exe --instance 'WorkIndex' --worker --normalize`；示例见根 [README.md](../README.md) 与上文 RC6 边界。
 
 ## 旧接口输出（响应不变）
 
@@ -351,7 +386,7 @@ PowerShell 7 中可将多行请求通过管道送给 `& $exe --worker --instance
 
 ## 协议兼容
 
-`0.6.0-rc.5` 不改变原生协议，完整沿用 `0.6.0-rc.3` 的 CLI、JSONL Worker、年份集合过滤、输出与错误语义。以下兼容声明保留为 RC3 的变更记录。
+`0.6.0-rc.6` 仅在可选的 `--worker --normalize` 启动模式下，对显式 `count`、`summary`、`groups`、`sizes`、`top` 忽略布尔 `include_meta:false`。默认 Worker、旧请求、普通查询 CLI、规范 Schema、年份集合过滤、输出与错误语义均完整沿用 `0.6.0-rc.5`；`0.6.0-rc.5` 本身沿用 `0.6.0-rc.3`。以下兼容声明保留为 RC3 的变更记录。
 
 `0.6.0-rc.3` 完整保留 `0.6.0-rc.2` 的单年份过滤以及已有 CLI、JSONL Worker、旧查询、旧 `--aggregate`、`intent`、分组维度、排序、缺失值和 `max_bytes` 输出上限协议。未启用年份过滤时，请求参数、结果结构和报错行为均不改。RC3 新增 `name_year_in`、`name_year_not_in` 两种集合过滤及其 CLI 选项；启用任一年份过滤时，沿用仅文件命中、过滤前候选完整取回、`scan_limit` 适用规则与 `SCAN_LIMIT_EXCEEDED` 失败语义。
 

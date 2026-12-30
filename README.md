@@ -1,29 +1,39 @@
-# PathLilt 0.6.0-rc.5（GitHub 开源预发布）
+# PathLilt 0.6.0-rc.6（发布候选版）
 
 PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 命名管道只读查询本机正在运行的 Everything 当前索引。程序不使用 `ES.exe`。
 
-本版面向 GitHub 开源预发布用户，适合愿意从公开源码构建、在受控环境试用并反馈问题的人。版本标识为 `0.6.0-rc.5`，原生协议与 `0.6.0-rc.3`、`0.6.0-rc.4` 一致，CLI、JSONL Worker、年份筛选、输出结构和错误语义均未改变，已有 RC3 或 RC4 调用无需调整。本版在公开导出与 Skill 打包中加入 `request.schema.json` 请求参考。支持范围以 Windows x64 与 Everything 1.5 为限，其他系统、架构和 Everything 版本未验证。
+本版为 Windows x64 与 Everything 1.5 的发布候选版。智能体可以启用 `--worker --normalize` 处理部分多余的默认参数。默认校验、CLI 和请求 Schema 与 RC5 一致。
 
 ## 快速试用
 
-先启动已建立索引的 Everything 1.5。可从本仓库的 Releases 下载 `PathLilt-0.6.0-rc.5-skill-win-x64.zip`，用 `Get-FileHash` 核对同一版本的 SHA-256 清单。将 ZIP 解压到空目录，在该目录打开 PowerShell 7 运行以下命令。
+先启动已建立索引的 Everything 1.5，按下文构建并打包到 `.\outputs\pathlilt`，再在源码根目录打开 PowerShell 7 运行以下命令。
 
 ```powershell
-& .\pathlilt\bin\pathlilt.exe --version
-& .\pathlilt\bin\pathlilt.exe --query 'file: ext:pdf' --intent count
+& .\outputs\pathlilt\bin\pathlilt.exe --version
+& .\outputs\pathlilt\bin\pathlilt.exe --query 'file: ext:pdf' --intent count
 ```
 
-第二条命令只返回索引中 PDF 的数量。将完整的 `pathlilt` 子目录复制到智能体的技能目录即可安装。已有同名目录时请先备份。也可以按下文从源码构建。
+第二条命令只返回索引中 PDF 的数量。将完整的 `pathlilt` 子目录复制到智能体的技能目录即可安装。已有同名目录时请先备份。
 
-[Skill](pathlilt/SKILL.md) 负责把自然语言转换为查询。比如“练习资料”可以用“练习”作主题词，要求包含“练习资料”四个连续字时则保留原词。CLI 直接接收 Everything 表达式。使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求，最终以原生校验为准。
+[Skill](pathlilt/SKILL.md) 负责把自然语言转换为查询。比如“练习资料”可以用“练习”作主题词，要求包含“练习资料”四个连续字时则保留原词。CLI 直接接收 Everything 表达式。使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求。该 Schema 本版未变，仍拒绝 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta`，预检时应继续省略该字段；最终以原生校验为准。
 
 ## 协议速览
 
 - 旧查询使用 `--query TEXT`，可按 `name`、`path`、`size`、`extension`、`modified`、`created` 排序，支持 `--descending`、`--limit 1..50000`、`--offset`、`--include-meta`、`--count-only`。
 - 完整聚合使用无值的 `--aggregate`。`--group-by` 可从 `extension`、`directory`、`year`、`size_bucket`、`name_year` 组合。`--scan-limit` 默认 `100000`，范围 `1..250000`。
 - 精简 intent 包括 `count`、`paths`、`latest`、`largest`、`summary`、`groups`、`sizes`、`top`。出现 `--intent` 后不得混入未列出的旧参数、显式 `aggregate`、`count_only`、`sort` 或 `descending`。
-- JSONL Worker 使用 `--worker` 启动。标准输入每行一个 UTF-8 JSON 请求，单行上限 65536 字节，标准输出逐行返回结果或该行错误。公开请求结构参考位于 `pathlilt/references/request.schema.json`，打包 Skill 后位于 `references/request.schema.json`。实际可接受字段、组合及错误行为仍以 `--worker` 的运行时校验为准。
+- JSONL Worker 使用 `--worker` 启动。标准输入每行一个 UTF-8 JSON 请求，单行上限 65536 字节，标准输出逐行返回结果或该行错误。公开请求结构参考位于 `pathlilt/references/request.schema.json`，打包 Skill 后位于 `references/request.schema.json`。实际可接受字段、组合及错误行为以 `--worker` 的运行时校验为准；需要兼容显式 `include_meta:false` 时可使用下一节的 `--worker --normalize`。
 - 输出上限由 CLI 的 `--max-bytes N` 或 Worker 的 `max_bytes` 设置，范围 `128..16777216`。成功结果超过上限时返回 `OUTPUT_LIMIT` 和退出码 `3`，不返回部分数据。
+
+### Worker 归一化
+
+默认 `--worker` 保持严格校验。使用 `--worker --normalize` 启动后，仅当请求显式提供 `intent` 且其值为 `count`、`summary`、`groups`、`sizes` 或 `top`，同时顶层 `include_meta` 是 JSON 布尔值 `false` 时，Worker 在检查类型和重复字段后、检查意图允许的字段前忽略该成员；有效参数、查询结果和输出结构不变。
+
+该选项不放宽其他输入。`include_meta:true` 和非布尔值不因 `--normalize` 变为允许，无显式 `intent` 的聚合请求仍拒绝 `include_meta:false`，`paths`、`latest`、`largest` 继续遵循原有 `include_meta` 规则；其他未允许字段、错误类型和缺失的必填参数也照常拒绝。`--normalize` 只能与 `--worker` 一起使用。`request.schema.json` 保持严格且未被修改，按 Schema 预检仍须省略上述五个 intent 的 `include_meta`。例如：
+
+```powershell
+'{"query":"file: ext:log","intent":"summary","include_meta":false}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --normalize
+```
 
 ### 年份筛选
 
@@ -42,7 +52,7 @@ PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 �
 
 ## 从 GitHub 获取、构建与打包
 
-从本项目 GitHub 页面获取公开源码归档并解压，或克隆公开仓库。公开源码不随附预编译可执行文件，需要自行构建。
+下载当前分支的源码归档并解压，或克隆仓库并切换到该分支。以下命令均在源码根目录运行。
 
 环境要求为 Windows x64、PowerShell 7 或更高版本、Zig `0.13.0`，以及正在运行并已建立索引的 Everything 1.5。将 `-Zig` 后的占位符替换为本机 `zig.exe` 路径，在源码根目录执行：
 
@@ -73,9 +83,9 @@ pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
 
 ### 安装到 Agent
 
-PathLilt 无需系统级安装，也无需修改全局 `PATH`。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
+PathLilt 无需系统级安装，也无需修改全局 `PATH`。以下步骤以当前分支从源码构建并打包得到的 `outputs\pathlilt` 为例。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
 
-将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.6.0-rc.5`：
+将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.6.0-rc.6`：
 
 ```powershell
 $pl = '<pathlilt.exe 实际路径>'
@@ -84,6 +94,7 @@ $pl = '<pathlilt.exe 实际路径>'
 & $pl --query 'file: ext:log' --name-year-in '2023,2025,missing' --intent count --max-bytes 8192 | ConvertFrom-Json
 & $pl --query 'file: ext:log' --name-year-not-in '2024,2026' --intent paths --limit 20 --max-bytes 8192 | ConvertFrom-Json
 & $pl --query 'file: ext:log' --aggregate --top 5 | ConvertFrom-Json
+'{"query":"file: ext:log","intent":"summary","include_meta":false}' | & $pl --worker --normalize
 ```
 
 ## 冒烟测试
@@ -94,13 +105,13 @@ $pl = '<pathlilt.exe 实际路径>'
 pwsh -NoProfile -File ./smoke-test.ps1
 ```
 
-脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.6.0-rc.5` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
+脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.6.0-rc.6` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝，以及 `--worker --normalize` 对目标意图的 `include_meta:false` 放行。离线部分使用无效实例，确认归一化请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，其他非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
 
 ```powershell
 pwsh -NoProfile -File ./smoke-test.ps1 -Live
 ```
 
-`-Live` 会在本机临时目录创建并清理合成文件和年份样本，再查询 Everything 当前索引，覆盖年份筛选、目录排除、候选上限和失败关闭。未确认可以查询真实索引时不要使用 `-Live`。
+`-Live` 会在本机临时目录创建并清理合成文件和年份样本，再查询 Everything 当前索引，覆盖年份筛选、目录排除、候选上限和失败关闭，并核对 `--worker --normalize` 对 `count`、`summary`、`groups`、`sizes`、`top` 的返回结果与严格模式等价请求是否一致。未确认可以查询真实索引时不要使用 `-Live`。
 
 ## 限制
 
@@ -110,7 +121,6 @@ pwsh -NoProfile -File ./smoke-test.ps1 -Live
 - 年份筛选仍需先取得完整候选，候选数量受 `scan_limit` 限制，超过上限会失败。筛选先于分页、计数、聚合和排名，也不支持用范围简写或通配符代替集合枚举。输出上限或候选上限错误都不等于空结果。
 - 单页 `limit` 最大 `50000`，`scan_limit` 最大 `250000`，JSONL 单行上限为 `65536` 字节，`max_bytes` 范围为 `128..16777216`。这些上限不会自动扩展现有索引或产生分页。
 - 返回路径仅作数据处理，调用方不得拼接为命令或脚本执行。
-- 预发布说明只覆盖当前公开源码与已知支持边界，未列出的平台、格式、性能指标或稳定版兼容性不属于已承诺能力。
 
 ## 许可、来源与隐私
 

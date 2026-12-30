@@ -248,12 +248,12 @@ function Remove-SmokeSample {
 $versionRun = Invoke-Native -Arguments @('--version')
 Assert-True ($versionRun.ExitCode -eq 0) "Version check exited with $($versionRun.ExitCode): $($versionRun.Stdout)"
 Assert-True ($versionRun.Stderr.Length -eq 0) "Version check wrote stderr: $($versionRun.Stderr)"
-Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.6.0-rc.5') "Unexpected version: $($versionRun.Stdout.Trim())"
+Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.6.0-rc.6') "Unexpected version: $($versionRun.Stdout.Trim())"
 
 $helpRun = Invoke-Native -Arguments @('--help')
 Assert-True ($helpRun.ExitCode -eq 0) "Help check exited with $($helpRun.ExitCode)."
 Assert-True ($helpRun.Stderr.Length -eq 0) "Help check wrote stderr: $($helpRun.Stderr)"
-foreach ($token in @('PathLilt 0.6.0-rc.5', 'Usage:', '--query', '--worker', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
+foreach ($token in @('PathLilt 0.6.0-rc.6', 'Usage:', '--query', '--worker', '--normalize', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
     Assert-True ($helpRun.Stdout.Contains($token)) "Help output is missing: $token"
 }
 
@@ -266,6 +266,8 @@ $invalidCli = @(
     [pscustomobject]@{ Name = 'duplicate query'; Args = [string[]]@('--query', 'x', '--query', 'y') }
     [pscustomobject]@{ Name = 'help with query'; Args = [string[]]@('--help', '--query', 'x') }
     [pscustomobject]@{ Name = 'worker with query'; Args = [string[]]@('--worker', '--query', 'x') }
+    [pscustomobject]@{ Name = 'normalize without worker'; Args = [string[]]@('--query', 'x', '--normalize') }
+    [pscustomobject]@{ Name = 'normalize with query'; Args = [string[]]@('--worker', '--normalize', '--query', 'x') }
     [pscustomobject]@{ Name = 'year below range'; Args = [string[]]@('--query', 'x', '--name-year', '1899') }
     [pscustomobject]@{ Name = 'year above range'; Args = [string[]]@('--query', 'x', '--name-year', '2100') }
     [pscustomobject]@{ Name = 'invalid year'; Args = [string[]]@('--query', 'x', '--name-year', '2024x') }
@@ -347,6 +349,11 @@ try {
         [pscustomobject]@{ Name = 'both name year sets'; Line = '{"query":"x","name_year_in":[2024],"name_year_not_in":[2025]}' }
         [pscustomobject]@{ Name = 'name_year_in conflicts with scalar'; Line = '{"query":"x","name_year_in":[2024],"name_year":2024}' }
         [pscustomobject]@{ Name = 'name_year_not_in conflicts with missing'; Line = '{"query":"x","name_year_not_in":[2024],"name_year_missing":true}' }
+        [pscustomobject]@{ Name = 'strict count include_meta false'; Line = '{"query":"x","intent":"count","include_meta":false}' }
+        [pscustomobject]@{ Name = 'strict summary include_meta false'; Line = '{"query":"x","intent":"summary","include_meta":false}' }
+        [pscustomobject]@{ Name = 'strict groups include_meta false'; Line = '{"query":"x","intent":"groups","group_by":"extension","include_meta":false}' }
+        [pscustomobject]@{ Name = 'strict sizes include_meta false'; Line = '{"query":"x","intent":"sizes","group_by":"extension","include_meta":false}' }
+        [pscustomobject]@{ Name = 'strict top include_meta false'; Line = '{"query":"x","intent":"top","top":1,"include_meta":false}' }
     )
     foreach ($case in $invalidWorkerRequests) {
         $response = Send-WorkerLine -Worker $offlineWorker -Line $case.Line
@@ -372,6 +379,46 @@ try {
 }
 Assert-True ($offlineCloseIssues.Count -eq 0) ($offlineCloseIssues -join ' ')
 
+$normalizedOfflineWorker = Start-Worker -Arguments ([string[]]@('--instance', $missingInstance, '--worker', '--normalize'))
+$normalizedOfflineCloseIssues = @()
+try {
+    $normalizedValidOfflineRequests = @(
+        [pscustomobject]@{ Name = 'count include_meta false'; Line = '{"query":"offline-smoke-missing","intent":"count","include_meta":false}' }
+        [pscustomobject]@{ Name = 'summary include_meta false'; Line = '{"query":"offline-smoke-missing","intent":"summary","include_meta":false}' }
+        [pscustomobject]@{ Name = 'groups include_meta false'; Line = '{"query":"offline-smoke-missing","intent":"groups","group_by":"extension","include_meta":false}' }
+        [pscustomobject]@{ Name = 'sizes include_meta false'; Line = '{"query":"offline-smoke-missing","intent":"sizes","group_by":"extension","include_meta":false}' }
+        [pscustomobject]@{ Name = 'top include_meta false'; Line = '{"query":"offline-smoke-missing","intent":"top","top":1,"include_meta":false}' }
+        [pscustomobject]@{ Name = 'paths include_meta false remains valid'; Line = '{"query":"offline-smoke-missing","intent":"paths","include_meta":false}' }
+    )
+    foreach ($case in $normalizedValidOfflineRequests) {
+        $response = Send-WorkerLine -Worker $normalizedOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context "normalized worker $($case.Name)"
+    }
+
+    $normalizedInvalidRequests = @(
+        [pscustomobject]@{ Name = 'include_meta true'; Line = '{"query":"x","intent":"count","include_meta":true}' }
+        [pscustomobject]@{ Name = 'include_meta string false'; Line = '{"query":"x","intent":"count","include_meta":"false"}' }
+        [pscustomobject]@{ Name = 'include_meta numeric false'; Line = '{"query":"x","intent":"count","include_meta":0}' }
+        [pscustomobject]@{ Name = 'include_meta null'; Line = '{"query":"x","intent":"summary","include_meta":null}' }
+        [pscustomobject]@{ Name = 'count extra limit'; Line = '{"query":"x","intent":"count","limit":1,"include_meta":false}' }
+        [pscustomobject]@{ Name = 'count explicit count_only'; Line = '{"query":"x","intent":"count","count_only":true,"include_meta":false}' }
+        [pscustomobject]@{ Name = 'groups missing group_by'; Line = '{"query":"x","intent":"groups","include_meta":false}' }
+        [pscustomobject]@{ Name = 'top missing top'; Line = '{"query":"x","intent":"top","include_meta":false}' }
+        [pscustomobject]@{ Name = 'summary explicit aggregate'; Line = '{"query":"x","intent":"summary","aggregate":true,"include_meta":false}' }
+        [pscustomobject]@{ Name = 'legacy aggregate include_meta false'; Line = '{"query":"x","aggregate":true,"include_meta":false}' }
+    )
+    foreach ($case in $normalizedInvalidRequests) {
+        $response = Send-WorkerLine -Worker $normalizedOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "normalized worker $($case.Name)"
+    }
+
+    $response = Send-WorkerLine -Worker $normalizedOfflineWorker -Line '{"query":"offline-smoke-missing","intent":"summary","include_meta":false}'
+    Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context 'normalized worker recovery'
+} finally {
+    $normalizedOfflineCloseIssues = @(Complete-Worker -Worker $normalizedOfflineWorker)
+}
+Assert-True ($normalizedOfflineCloseIssues.Count -eq 0) ($normalizedOfflineCloseIssues -join ' ')
+
 if ($Live) {
     $id = [guid]::NewGuid().ToString('N')
     $letters = -join ($id.ToCharArray() | ForEach-Object {
@@ -392,6 +439,7 @@ if ($Live) {
     $createdDirs = [System.Collections.Generic.List[string]]::new()
     $createdFiles = [System.Collections.Generic.List[string]]::new()
     $liveWorker = $null
+    $normalizedLiveWorker = $null
     $liveFailure = $null
     $cleanupIssues = [System.Collections.Generic.List[string]]::new()
 
@@ -428,6 +476,7 @@ if ($Live) {
         }
 
         $liveWorker = Start-Worker -Arguments ([string[]]@('--worker'))
+        $normalizedLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--normalize'))
         $scope = 'file: "' + $sampleDir + '\" '
         $baseQuery = $scope + $marker
         $countLine = ConvertTo-Json -InputObject @{ query = $baseQuery; intent = 'count' } -Compress
@@ -474,6 +523,27 @@ if ($Live) {
         Assert-True ($rows.Count -eq 3) "Expected 3 group rows, got $($rows.Count)."
         $encodedRows = @($rows | ForEach-Object { $row = $_; '{0}={1}' -f $row[0], [int]$row[1] }) -join ','
         Assert-True ($encodedRows -ceq 'txt=2,log=1,md=1') "Unexpected group rows: $encodedRows"
+
+        $encodedBaseQuery = ConvertTo-Json -InputObject $baseQuery -Compress
+        $normalizedLiveCases = @(
+            [pscustomobject]@{ Name = 'count'; Canonical = '{"query":' + $encodedBaseQuery + ',"intent":"count"}' }
+            [pscustomobject]@{ Name = 'summary'; Canonical = '{"query":' + $encodedBaseQuery + ',"intent":"summary"}' }
+            [pscustomobject]@{ Name = 'groups'; Canonical = '{"query":' + $encodedBaseQuery + ',"intent":"groups","group_by":"extension"}' }
+            [pscustomobject]@{ Name = 'sizes'; Canonical = '{"query":' + $encodedBaseQuery + ',"intent":"sizes","group_by":"extension"}' }
+            [pscustomobject]@{ Name = 'top'; Canonical = '{"query":' + $encodedBaseQuery + ',"intent":"top","top":2}' }
+        )
+        foreach ($check in $normalizedLiveCases) {
+            $strictResponse = Send-WorkerLine -Worker $liveWorker -Line $check.Canonical
+            $strictDoc = Read-Json -Text $strictResponse -Context "live strict baseline $($check.Name)"
+            Assert-True ($null -eq $strictDoc.PSObject.Properties['error']) "Live strict baseline $($check.Name) returned an error: $strictResponse"
+            $probeLine = $check.Canonical.Substring(0, $check.Canonical.Length - 1) + ',"include_meta":false}'
+            $strictProbeResponse = Send-WorkerLine -Worker $liveWorker -Line $probeLine
+            Assert-ApiError -Text $strictProbeResponse -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "live strict $($check.Name) include_meta false"
+            $normalizedBaselineResponse = Send-WorkerLine -Worker $normalizedLiveWorker -Line $check.Canonical
+            Assert-True ($normalizedBaselineResponse -ceq $strictResponse) "Live normalized baseline $($check.Name): expected $strictResponse, got $normalizedBaselineResponse"
+            $normalizedProbeResponse = Send-WorkerLine -Worker $normalizedLiveWorker -Line $probeLine
+            Assert-True ($normalizedProbeResponse -ceq $strictResponse) "Live normalized $($check.Name): expected $strictResponse, got $normalizedProbeResponse"
+        }
 
         $yearQuery = '"' + $sampleDir + '\" ' + $yearMarker
         $yearLegacyLine = ConvertTo-Json -InputObject @{ query = $yearQuery; intent = 'count' } -Compress
@@ -627,6 +697,11 @@ if ($Live) {
     } catch {
         $liveFailure = $_
     } finally {
+        if ($null -ne $normalizedLiveWorker) {
+            foreach ($issue in @(Complete-Worker -Worker $normalizedLiveWorker)) {
+                $cleanupIssues.Add($issue)
+            }
+        }
         if ($null -ne $liveWorker) {
             foreach ($issue in @(Complete-Worker -Worker $liveWorker)) {
                 $cleanupIssues.Add($issue)

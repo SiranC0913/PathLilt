@@ -1,6 +1,6 @@
 # PathLilt 查询速查
 
-适用独立候选 `0.6.0-rc.5`（Windows x64）。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。未使用名称年份筛选时，原有查询、排序与输出行为不变。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
+适用独立候选 `0.6.0-rc.6`（Windows x64）。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。默认行为、旧请求、普通查询 CLI 与规范 Schema 不变；RC6 新增的 `--worker --normalize` 只放宽下文列出的 Worker 归一化例外。未使用名称年份筛选时，原有查询、排序与输出行为不变。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
 
 ## 查询与路径安全
 
@@ -32,7 +32,9 @@
 
 ## intent 路由与参数
 
-`--intent` 与 JSONL `intent` 只接受小写值。出现 `intent` 后，只传所需且允许的字段：公共字段为 `query`、`intent`、`max_bytes` 及四选至多一的 `name_year`/`name_year_missing`/`name_year_in`/`name_year_not_in`，其余仅限该行参数；无关、默认值或 `false` 项也省略。未列字段（含其他 intent 的专用字段及显式 `aggregate`、`count_only`、`sort`、`descending`）即使为 `false` 或默认值也一律拒绝，如聚合禁 `include_meta:false`、未筛年的非聚合请求禁 `scan_limit`。CLI 连字符对应 JSONL 下划线。
+`--intent` 与 JSONL `intent` 只接受小写值。默认严格校验下，出现 `intent` 后只传所需且允许的字段：公共字段为 `query`、`intent`、`max_bytes` 及四选至多一的 `name_year`/`name_year_missing`/`name_year_in`/`name_year_not_in`，其余仅限该行参数；无关、默认值或 `false` 项也省略。未列字段（含其他 intent 的专用字段及显式 `aggregate`、`count_only`、`sort`、`descending`）即使为 `false` 或默认值也一律拒绝，如聚合禁 `include_meta:false`、未筛年的非聚合请求禁 `scan_limit`。CLI 连字符对应 JSONL 下划线。
+
+JSONL Worker 可用 RC6 启动选项 `--normalize`（可与 `--instance NAME` 同用）获得一个严格限定的兼容例外。它只对显式 `intent` 为 `count`、`summary`、`groups`、`sizes`、`top` 且 `include_meta` 为布尔值 `false` 的请求忽略该字段，效果等同未写 `include_meta`，仍返回该 intent 原本的整数或精简对象。`include_meta:true`、非布尔值（如 `0`、`1`、`"false"`、`null`）、其他未列字段、缺少必填 `group_by`/`top`、参数越界以及未给 `intent` 的旧请求冲突仍然拒绝。`paths`、`latest`、`largest` 原本就允许布尔 `include_meta`：`false` 返回路径数组，`true` 返回分页对象。`--normalize` 不是请求字段，不适用于普通 `--query` CLI，也不改变规范 Schema；省略它时 Worker 仍是严格默认模式。
 
 | intent | 必填与可选专用参数 | 用途 |
 |---|---|---|
@@ -45,7 +47,7 @@
 
 `limit` 为 `1..50000`（`paths` 默认 50），`offset` 为 `0..2147483647` 且 `offset+limit<=2147483647`。`top` 为 `1..50`。`rank` 默认 `largest`，可取 `largest`、`smallest`、`latest`、`oldest`。`group_limit` 为 `1..1000`、默认 50。`scan_limit` 为 `1..250000`、默认 100000。`max_bytes` 所有模式可设，为 `128..16777216`。JSONL 每行请求（不含 LF）不超过 65536 UTF-8 字节。尽量用一次请求完成需求，勿下载明细自行统计。需完整排名对象时用 `--aggregate --rank RANK --top N`。
 
-可选 `references/request.schema.json`（若附带）只校验含 `intent` 的单条已解析 JSONL 请求，旧式无 `intent` 请求不在范围内。它覆盖对象形状、逐 intent 字段白名单与必填、类型及整数边界、四个年份字段互斥、非聚合 `scan_limit` 仅限年份筛选、`group_by` 语法与去重、`group_limit` 依赖 `group_by` 及 `query` 的控制字符与纯空白；最终以原生解析为准。schema 不检查 65536 字节行长、UTF-8 合法性、重复 JSON 成员、`query` 的 `INT_MAX` 字节上限或 `offset+limit<=2147483647`，也识别不出会被原生拒绝的 `1.0`、`1e3` 等整值浮点。
+可选 `references/request.schema.json`（若附带）只校验含 `intent` 的单条已解析 JSONL 请求，旧式无 `intent` 请求不在范围内。它覆盖对象形状、逐 intent 字段白名单与必填、类型及整数边界、四个年份字段互斥、非聚合 `scan_limit` 仅限年份筛选、`group_by` 语法与去重、`group_limit` 依赖 `group_by` 及 `query` 的控制字符与纯空白；最终以原生解析为准。Schema 保持严格请求契约，不因 Worker 启动时的 `--normalize` 而放宽，即仍不接受 `count`、`summary`、`groups`、`sizes`、`top` 携带 `include_meta:false`。schema 不检查 65536 字节行长、UTF-8 合法性、重复 JSON 成员、`query` 的 `INT_MAX` 字节上限或 `offset+limit<=2147483647`，也识别不出会被原生拒绝的 `1.0`、`1e3` 等整值浮点。
 
 ## 分组、时间与输出列
 
@@ -102,3 +104,15 @@ JSONL 示例中 `group_by` 是字符串，年份字段位于顶层，每行独�
 {"query":"file: \"D:\\Docs\\\"","intent":"sizes","group_by":"directory","max_bytes":16384}
 {"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"top","group_by":"directory","top":2,"rank":"largest","max_bytes":32768}
 ```
+
+RC6 的可选归一化只用于已显式选择上述五种汇总类 intent、但仍发送 `include_meta:false` 的 Worker 客户端。先以 `& $pl --instance 'WorkIndex' --worker --normalize` 启动；默认 `--worker` 仍拒绝下列请求，普通 `--query` CLI 与 Schema 也不接受这一例外：
+
+```jsonl
+{"query":"file: \"D:\\Docs\\\"","intent":"count","include_meta":false,"max_bytes":4096}
+{"query":"file: \"D:\\Docs\\\"","intent":"summary","scan_limit":50000,"include_meta":false}
+{"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"groups","group_by":"directory","include_meta":false}
+{"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"sizes","group_by":"directory","include_meta":false}
+{"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"top","top":2,"rank":"largest","include_meta":false}
+```
+
+边界：`include_meta:true`、`include_meta:0`、`include_meta:null`、同时夹带 `limit:50` 等未允许字段，或无 `intent` 的聚合/计数旧请求带 `include_meta:false`，在归一化 Worker 中仍返回 `INVALID_ARGUMENT`。不需要为这些合法归一化请求添加 `--include-meta`；默认 Worker、旧客户端和严格 Schema 继续按原规则工作。

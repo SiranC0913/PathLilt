@@ -1,6 +1,14 @@
 # 更新日志
 
-## 0.6.0-rc.5（GitHub 开源预发布）
+## 0.6.0-rc.6（发布候选版）
+
+- 精简 Skill 核心说明，说明何时先索要对照清单、何时直接检索，以及如何一次完成各目录的排名。
+- JSONL Worker 新增启动选项 `--worker --normalize`。仅当请求显式给出 `intent` 为 `count`、`summary`、`groups`、`sizes` 或 `top`，且顶层 `include_meta` 为 JSON 布尔值 `false` 时，Worker 在检查类型和重复字段后、检查意图允许的字段前忽略该字段。其他输入仍按原规则处理：`include_meta:true` 与非布尔值不获放宽，无显式 `intent` 的聚合请求仍拒绝 `include_meta:false`，`paths`、`latest`、`largest` 继续遵循原有规则，未允许的字段组合仍被拒绝。
+- 默认 `--worker` 的严格校验保持不变，`pathlilt/references/request.schema.json` 也保持不变；按该 Schema 预检时仍须省略上述五个 intent 的 `include_meta`。
+- 公开烟测为 `--worker --normalize` 增加离线无效实例断言与 Live 等价断言。离线检查确认目标请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，严格模式仍返回 `INVALID_ARGUMENT`；Live 检查确认归一化请求与严格模式下的等价请求返回相同 JSON。
+- 支持范围仍以 Windows x64 与 Everything 1.5 为限，其他系统、架构或 Everything 版本未验证。
+
+## 0.6.0-rc.5（历史记录）
 
 - 版本标识更新为 `0.6.0-rc.5`。本版面向 GitHub 开源预发布用户，可从公开源码构建、试用并反馈问题。
 - 原生协议与 `0.6.0-rc.3`、`0.6.0-rc.4` 一致。CLI 参数、JSONL Worker 字段、请求校验、年份筛选、输出结构、错误码与退出码均未改变，已有 RC3 或 RC4 调用无需调整。
