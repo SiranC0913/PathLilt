@@ -13,9 +13,10 @@ assignees: ""
 - Windows 版本与架构（例如中文 Windows 11 x64）：
 - Everything 版本（验证范围为 Windows x64 与 Everything `1.5.0.1424b`，其他环境请注明）：
 - `& $pl --version` 的实际输出：
-- 使用方式：命令行 / `--worker` / `--worker --normalize` / 打包 Skill / 源码构建：
+- 使用方式：命令行 / `--worker` / `--worker --normalize` / `--worker --guided` / `--worker --normalize --guided` / 打包 Skill / 源码构建：
 - 实例：默认实例 / 命名实例（请用合成名称）：
 - 是否使用 `--worker --normalize`，或请求中显式出现 `include_meta:false`；问题是否仅在归一化模式下出现：
+- 是否使用 `--worker --guided`；问题是否涉及 `top`、`top_each`、数组 `query`、重复查询、整行 `max_bytes` 或整行错误：
 - 是否使用年份筛选、`--name-year`、`--name-year-missing`、`--name-year-in`、`--name-year-not-in`、`name_year`、`name_year_missing`、`name_year_in`、`name_year_not_in` 或 `scan_limit`：
 
 ## 复现步骤
@@ -49,7 +50,7 @@ assignees: ""
 
 - [ ] 已阅读 README.md 的验证范围与限制
 - [ ] 已运行默认烟测，并记录通过或失败（不要粘贴含敏感信息的原始输出）
-- [ ] 已确认问题可在 `PathLilt 0.6.0-rc.6` 复现
+- [ ] 已确认问题可在 `PathLilt 0.6.0-rc.7` 复现
 - [ ] 已移除真实路径、账号、主机名、凭据及无关的 Everything 数据
 
 补充说明：

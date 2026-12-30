@@ -99,6 +99,7 @@ static bool make_group_by(yyjson_val *value, uint32_t *out, Error *err)
 }
 static bool make_query(yyjson_val *value, wchar_t **out, Error *err)
 {
+    if (!yyjson_is_str(value)) return fail(err, "query must be a string");
     const char *text = yyjson_get_str(value);
     size_t len = yyjson_get_len(value);
     wchar_t *wide;
@@ -189,7 +190,8 @@ static bool normalize_include_meta(uint32_t intent)
         return false;
     }
 }
-bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
+bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize,
+                   bool guided)
 {
     uint32_t seen = 0, limit = 50, offset = 0, sort = SORT_NAME;
     uint32_t group_by = 0, top = 0, rank = RANK_LARGEST;
@@ -197,13 +199,13 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
     uint32_t intent = INTENT_NONE, max_bytes = 0;
     uint32_t name_year = 0;
     bool descending = false, include_meta = false, count_only = false;
-    bool aggregate = false;
+    bool aggregate = false, batch_query = false, top_each = false;
     bool name_year_missing = false, name_year_filter = false;
     bool year_set_active = false, year_set_exclude = false;
     bool year_set[201] = { false };
     yyjson_val *key, *value, *query = NULL;
     yyjson_obj_iter iter;
-    wchar_t *wide;
+    wchar_t *wide = NULL;
     if (req == NULL)
         return fail(err, "request output is null");
     memset(req, 0, sizeof(*req));
@@ -237,9 +239,14 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
             return fail(err, "duplicate request field");
         seen |= field;
         if (field == F_QUERY) {
-            if (!yyjson_is_str(value))
+            if (yyjson_is_str(value)) {
+                query = value;
+            } else if (guided && yyjson_is_arr(value)) {
+                query = value;
+                batch_query = true;
+            } else {
                 return fail(err, "query must be a string");
-            query = value;
+            }
         } else if (field == F_SORT) {
             if (!yyjson_is_str(value))
                 return fail(err, "sort must be a string");
@@ -291,6 +298,10 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
             else if (yyjson_equals_str(value, "groups")) intent = INTENT_GROUPS;
             else if (yyjson_equals_str(value, "sizes")) intent = INTENT_SIZES;
             else if (yyjson_equals_str(value, "top")) intent = INTENT_TOP;
+            else if (guided && yyjson_equals_str(value, "top_each")) {
+                intent = INTENT_TOP;
+                top_each = true;
+            }
             else return fail(err, "intent is not a supported value");
         } else if (field == F_MAX_BYTES) {
             if (!uint_range(value, 128, 16777216, &max_bytes))
@@ -327,6 +338,9 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
             return fail(err, "year filter fields are mutually exclusive");
     }
     name_year_filter = (seen & F_YEAR_FILTERS) != 0;
+    if (batch_query &&
+        ((seen & F_INTENT) == 0 || intent != INTENT_SUMMARY))
+        return fail(err, "query array requires explicit summary intent");
     if (normalize && (seen & F_INTENT) != 0 && (seen & F_META) != 0 &&
         !include_meta && normalize_include_meta(intent))
         seen &= ~F_META;
@@ -354,7 +368,9 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
             allowed |= F_GROUP_BY | F_GROUP_LIMIT | F_SCAN_LIMIT;
             break;
         case INTENT_TOP:
-            allowed |= F_TOP | F_RANK | F_GROUP_BY | F_GROUP_LIMIT | F_SCAN_LIMIT;
+            allowed |= F_TOP | F_RANK | F_GROUP_LIMIT | F_SCAN_LIMIT;
+            if (!guided || top_each)
+                allowed |= F_GROUP_BY;
             break;
         }
         if ((seen & ~allowed) != 0)
@@ -387,6 +403,8 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
         if (intent == INTENT_TOP) {
             if ((seen & F_TOP) == 0)
                 return fail(err, "top is required for intent");
+            if (guided && top_each && (seen & F_GROUP_BY) == 0)
+                return fail(err, "group_by is required for intent");
             if ((seen & F_GROUP_LIMIT) != 0 && (seen & F_GROUP_BY) == 0)
                 return fail(err, "group_limit requires group_by");
         }
@@ -405,9 +423,21 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
         return fail(err, "count_only conflicts with limit, offset, or include_meta");
     if ((uint64_t)offset + limit > 2147483647u)
         return fail(err, "offset plus limit must not exceed 2147483647");
-    if (!yyjson_is_str(query) || !make_query(query, &wide, err))
-        return false;
-    req->query = wide;
+    if (batch_query) {
+        size_t count = yyjson_arr_size(query);
+        if (count < 2 || count > 8)
+            return fail(err, "query array must contain 2 to 8 strings");
+        for (size_t i = 0; i < count; ++i) {
+            if (!make_query(yyjson_arr_get(query, i), &req->batch[i], err)) {
+                while (i) free(req->batch[--i]);
+                return false;
+            }
+        }
+        req->batch_count = (uint32_t)count;
+    } else {
+        if (!make_query(query, &wide, err)) return false;
+        req->query = wide;
+    }
     req->limit = limit;
     req->offset = offset;
     req->sort = sort;
