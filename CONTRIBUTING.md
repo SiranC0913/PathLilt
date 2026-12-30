@@ -1,0 +1,46 @@
+# 参与 PathLilt 0.6.0-rc.5
+
+`0.6.0-rc.5` 是面向 GitHub 开源预发布用户的版本。原生协议与 `0.6.0-rc.3`、`0.6.0-rc.4` 一致，CLI、JSONL Worker、年份筛选、输出与错误语义未改变。支持范围以 Windows x64 与 Everything 1.5 为限，其他环境未验证。提交前请先阅读 [README.md](README.md)。
+
+## 报告故障
+
+- 使用[故障报告模板](.github/ISSUE_TEMPLATE/bug_report.md)，给出 `PathLilt 0.6.0-rc.5` 的 `--version` 实际输出、最小复现、预期与实际、退出码及错误码。
+- 说明是否使用年份筛选、`--name-year`、`--name-year-missing`、`--name-year-in`、`--name-year-not-in`、`name_year`、`name_year_missing`、`name_year_in`、`name_year_not_in` 或 `scan_limit`，以及问题是否涉及 `SCAN_LIMIT_EXCEEDED`。
+- 说明是否稳定复现、使用命令行还是 JSONL Worker，以及是否只在特定 Everything 实例或索引状态下出现。
+- 若问题涉及 `pathlilt/references/request.schema.json`，请注明是否同时用 `--worker` 复现，并附脱敏后的最小请求与实际响应。
+- 只提交脱敏后的合成路径和最小输出。不要公开真实目录、用户名、主机名、内部共享路径、令牌、截图、Everything 配置或索引文件。
+- 仅在确认可以查询真实索引时运行 `pwsh -File ./smoke-test.ps1 -Live`，并只报告结果摘要。
+
+## 修改约定
+
+- 保持现有必填 `query` 不变。未启用年份筛选时，不改变 CLI、Worker、旧查询、完整聚合、精简 intent、排序、完整性、错误码、退出码或输出上限语义。
+- 年份筛选使用四选至多一的 `name_year`（`1900..2099`）、仅接受 `true` 的 `name_year_missing`、`name_year_in` 与 `name_year_not_in`。集合必须是 1..201 个不同的整数（`1900..2099`）或 `null`；排除默认保留无年，集合含 `null` 才排除无年。同一规则统一覆盖全部 intent、聚合和旧接口。
+- CLI 集合参数只接受以逗号分隔的年份或 `missing`，不允许空格、前导零或空项。
+- 启用年份筛选时，只命中文件，目录永不命中。先完整取得候选（含目录），再本地过滤，之后分页、计数、聚合或排名。候选超过 `scan_limit` 时必须失败关闭并返回 `SCAN_LIMIT_EXCEEDED` 与退出码 `3`，不得返回部分答案。
+- 保持 `scan_limit` 默认 `100000`、显式范围 `1..250000`。非聚合请求仅在年份筛选生效时允许显式设置。
+- 保持只读行为、中文路径的 UTF-8 处理以及文档、Skill 与实现的一致性，不把未经验证的环境、性能、调用次数或成本收益写成事实。
+- `pathlilt/references/request.schema.json` 属于公开导出白名单。修改它时必须与原生请求解析、Worker 文档及烟测保持一致，不得声明尚未实现或未验证的字段、类型、组合或默认值。
+- 不引入隐藏的联网、遥测、日志或持久缓存。依赖版本、构建校验值、SDK 工作副本补丁与来源清单必须保持一致，第三方来源清单位于 `deps/sources.csv`。
+- 面向使用者的可见变化写入 [CHANGELOG.md](CHANGELOG.md)。公开内容不得包含个人信息、内部目录、真实用户路径或对未验证能力的断言。
+
+## 本地检查
+
+按 [README.md](README.md) 从公开源码构建后，在源码根目录运行不查询真实索引的默认检查：
+
+```powershell
+pwsh -File ./smoke-test.ps1
+```
+
+默认烟测检查 `PathLilt 0.6.0-rc.5` 版本输出与 CLI、Worker 的离线行为。`-Live` 会在本机临时目录创建并清理合成文件与年份样本，再查询本机 Everything 当前索引。确认可以访问该索引时运行：
+
+```powershell
+pwsh -File ./smoke-test.ps1 -Live
+```
+
+改动涉及协议路径或 `request.schema.json` 时，还应自行核对 CLI 与 Worker 的请求校验、年份过滤顺序、目录排除、`scan_limit` 失败关闭、聚合完整性、intent 精简结果和 `OUTPUT_LIMIT` 行为。不要提交可执行文件、下载缓存、打包目录、测试日志或机器专属配置。
+
+## 许可与隐私
+
+PathLilt 自有代码采用 MIT 许可证。提交贡献即表示同意按该许可纳入本项目，请保留版权声明，并确保 `deps/sources.csv` 中的第三方来源、版本、版权和许可信息准确。不要移除第三方许可材料。
+
+贡献内容不得包含凭据、个人数据或真实用户路径。问题描述、验证数据与测试样例都应可公开复现，并使用合成路径脱敏。

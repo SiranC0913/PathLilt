@@ -1,0 +1,572 @@
+#include "aggregate.h"
+
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+static bool row_fail(Error *err, const char *code, const char *message)
+{
+    if (err != NULL) {
+        err->code = code;
+        err->message = message;
+        err->exit = 7;
+    }
+    return false;
+}
+
+static bool row_out_of_memory(Error *err)
+{
+    return row_fail(err, "OUT_OF_MEMORY", "Out of memory");
+}
+
+static bool is_path_separator(wchar_t value)
+{
+    return value == L'\\' || value == L'/';
+}
+
+static bool valid_utf16(const wchar_t *text, size_t length)
+{
+    size_t index;
+
+    for (index = 0; index < length; ++index) {
+        uint32_t unit = (uint16_t)text[index];
+
+        if (unit >= 0xD800u && unit <= 0xDBFFu) {
+            uint32_t low;
+
+            if (++index >= length)
+                return false;
+            low = (uint16_t)text[index];
+            if (low < 0xDC00u || low > 0xDFFFu)
+                return false;
+        } else if (unit >= 0xDC00u && unit <= 0xDFFFu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool wide_to_utf8(const wchar_t *text, size_t length,
+                         char **out, size_t *out_length)
+{
+    int required;
+    char *buffer;
+
+    *out = NULL;
+    *out_length = 0;
+    if (length > (size_t)INT_MAX || !valid_utf16(text, length))
+        return false;
+    if (length == 0) {
+        buffer = (char *)malloc(1);
+        if (buffer == NULL)
+            return false;
+        buffer[0] = '\0';
+        *out = buffer;
+        return true;
+    }
+    if (wmemchr(text, L'\0', length) != NULL)
+        return false;
+    required = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text,
+                                   (int)length, NULL, 0, NULL, NULL);
+    if (required <= 0)
+        return false;
+    buffer = (char *)malloc((size_t)required + 1);
+    if (buffer == NULL)
+        return false;
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text,
+                            (int)length, buffer, required, NULL, NULL) != required) {
+        free(buffer);
+        return false;
+    }
+    buffer[required] = '\0';
+    *out = buffer;
+    *out_length = (size_t)required;
+    return true;
+}
+
+static bool lowercase_wide(const wchar_t *text, size_t length,
+                           wchar_t **out, Error *err)
+{
+    int required;
+    int written;
+    wchar_t *buffer;
+
+    *out = NULL;
+    if (length > (size_t)INT_MAX || !valid_utf16(text, length))
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+    if (wmemchr(text, L'\0', length) != NULL)
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+    if (length == 0) {
+        buffer = (wchar_t *)malloc(sizeof(*buffer));
+        if (buffer == NULL)
+            return row_out_of_memory(err);
+        buffer[0] = L'\0';
+        *out = buffer;
+        return true;
+    }
+    {
+        size_t index;
+        bool ascii = true;
+
+        for (index = 0; index < length; ++index) {
+            if ((uint32_t)text[index] > 0x7Fu) {
+                ascii = false;
+                break;
+            }
+        }
+        if (ascii) {
+            if (length > SIZE_MAX / sizeof(*buffer) - 1)
+                return row_out_of_memory(err);
+            buffer = (wchar_t *)malloc((length + 1) * sizeof(*buffer));
+            if (buffer == NULL)
+                return row_out_of_memory(err);
+            for (index = 0; index < length; ++index) {
+                wchar_t value = text[index];
+
+                if (value >= L'A' && value <= L'Z')
+                    value += L'a' - L'A';
+                buffer[index] = value;
+            }
+            buffer[length] = L'\0';
+            *out = buffer;
+            return true;
+        }
+    }
+    required = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                             text, (int)length, NULL, 0, NULL, NULL, 0);
+    if (required <= 0)
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+    if ((size_t)required > SIZE_MAX / sizeof(*buffer) - 1)
+        return row_out_of_memory(err);
+    buffer = (wchar_t *)calloc((size_t)required + 1, sizeof(*buffer));
+    if (buffer == NULL)
+        return row_out_of_memory(err);
+    written = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                            text, (int)length, buffer, required,
+                            NULL, NULL, 0);
+    if (written <= 0 || written > required) {
+        free(buffer);
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+    }
+    buffer[written] = L'\0';
+    *out = buffer;
+    return true;
+}
+
+static wchar_t *wide_slice_copy(const wchar_t *text, size_t length)
+{
+    wchar_t *copy;
+
+    if (length > SIZE_MAX / sizeof(*copy) - 1)
+        return NULL;
+    copy = (wchar_t *)malloc((length + 1) * sizeof(*copy));
+    if (copy == NULL)
+        return NULL;
+    if (length != 0)
+        memcpy(copy, text, length * sizeof(*copy));
+    copy[length] = L'\0';
+    return copy;
+}
+
+static bool fetch_full_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
+                            wchar_t **out, size_t *out_length, Error *err)
+{
+    wchar_t *buffer = NULL;
+    unsigned attempt;
+
+    *out = NULL;
+    *out_length = 0;
+    for (attempt = 0; attempt < 4; ++attempt) {
+        SIZE_T needed = Everything3_GetResultFullPathNameW(results, index, NULL, 0);
+        SIZE_T capacity;
+        SIZE_T copied;
+        wchar_t *grown;
+
+        if (needed < 2 || needed > (SIZE_T)INT_MAX ||
+            needed > SIZE_MAX / sizeof(*buffer) - 1) {
+            free(buffer);
+            return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+        }
+        capacity = needed + 1;
+        grown = (wchar_t *)realloc(buffer, (size_t)capacity * sizeof(*buffer));
+        if (grown == NULL) {
+            free(buffer);
+            return row_out_of_memory(err);
+        }
+        buffer = grown;
+        copied = Everything3_GetResultFullPathNameW(results, index, buffer, capacity);
+        if (copied >= capacity)
+            continue;
+        if (copied != needed - 1 || buffer[copied] != L'\0')
+            continue;
+        if (wmemchr(buffer, L'\0', (size_t)copied) != NULL) {
+            free(buffer);
+            return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+        }
+        if (!valid_utf16(buffer, (size_t)copied)) {
+            free(buffer);
+            return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path");
+        }
+        *out = buffer;
+        *out_length = (size_t)copied;
+        return true;
+    }
+    free(buffer);
+    return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+}
+
+static bool derive_directory(const wchar_t *path, size_t length,
+                             wchar_t **out, Error *err)
+{
+    size_t end = length;
+    size_t base;
+    size_t parent_length;
+
+    while (end != 0 && is_path_separator(path[end - 1]))
+        --end;
+    base = end;
+    while (base != 0 && !is_path_separator(path[base - 1]))
+        --base;
+    if (base == 0) {
+        *out = wide_slice_copy(path, 0);
+        if (*out == NULL)
+            return row_out_of_memory(err);
+        return true;
+    }
+    parent_length = base;
+    while (parent_length != 0 && is_path_separator(path[parent_length - 1]))
+        --parent_length;
+    if (parent_length == 0) {
+        parent_length = base;
+    } else if (parent_length == 2 &&
+               ((path[0] >= L'A' && path[0] <= L'Z') ||
+                (path[0] >= L'a' && path[0] <= L'z')) &&
+               path[1] == L':' && base == 3 && is_path_separator(path[2])) {
+        parent_length = 3;
+    } else if (parent_length == 6 && path[0] == L'\\' &&
+               path[1] == L'\\' && path[2] == L'?' &&
+               path[3] == L'\\' &&
+               ((path[4] >= L'A' && path[4] <= L'Z') ||
+                (path[4] >= L'a' && path[4] <= L'z')) &&
+               path[5] == L':' && base == 7 && is_path_separator(path[6])) {
+        parent_length = 7;
+    }
+    *out = wide_slice_copy(path, parent_length);
+    if (*out == NULL)
+        return row_out_of_memory(err);
+    return true;
+}
+
+static bool derive_extension(const wchar_t *path, size_t length,
+                             wchar_t **out, Error *err)
+{
+    size_t base = length;
+    size_t scan = length;
+    size_t dot;
+
+    while (base != 0 && !is_path_separator(path[base - 1]))
+        --base;
+    while (scan > base && path[scan - 1] != L'.')
+        --scan;
+    if (scan == base || path[scan - 1] != L'.') {
+        *out = wide_slice_copy(path, 0);
+        if (*out == NULL)
+            return row_out_of_memory(err);
+        return true;
+    }
+    dot = scan - 1;
+    if (dot == base || dot + 1 == length) {
+        *out = wide_slice_copy(path, 0);
+        if (*out == NULL)
+            return row_out_of_memory(err);
+        return true;
+    }
+    return lowercase_wide(path + dot + 1, length - dot - 1, out, err);
+}
+
+static bool ascii_digit(wchar_t value)
+{
+    return value >= L'0' && value <= L'9';
+}
+
+unsigned derive_name_year(const wchar_t *path, size_t length)
+{
+    size_t base = length;
+    size_t body_end = length;
+    size_t index;
+
+    while (base != 0 && !is_path_separator(path[base - 1]))
+        --base;
+    while (body_end > base && path[body_end - 1] != L'.')
+        --body_end;
+    if (body_end == base) {
+        body_end = length;
+    } else {
+        size_t dot = body_end - 1;
+
+        if (dot == base || dot + 1 == length)
+            body_end = length;
+        else
+            body_end = dot;
+    }
+    for (index = base; index < body_end;) {
+        size_t start;
+        unsigned year;
+
+        if (!ascii_digit(path[index])) {
+            ++index;
+            continue;
+        }
+        start = index;
+        while (index < body_end && ascii_digit(path[index]))
+            ++index;
+        if (index - start != 4)
+            continue;
+        year = (unsigned)(path[start] - L'0') * 1000u
+             + (unsigned)(path[start + 1] - L'0') * 100u
+             + (unsigned)(path[start + 2] - L'0') * 10u
+             + (unsigned)(path[start + 3] - L'0');
+        if (year >= 1900u && year <= 2099u)
+            return year;
+    }
+    return 0;
+}
+
+static uint64_t known_modified(uint64_t value)
+{
+    return value == 0 || value == UINT64_MAX ? UINT64_MAX : value;
+}
+
+static bool read_size(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
+                      uint64_t *out, Error *err)
+{
+    uint64_t value = Everything3_GetResultSize(results, index);
+
+    if (value == UINT64_MAX && Everything3_GetLastError() != EVERYTHING3_OK)
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "Everything IPC request failed");
+    *out = value;
+    return true;
+}
+
+static bool read_modified(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
+                          uint64_t *out, Error *err)
+{
+    uint64_t value = Everything3_GetResultDateModified(results, index);
+
+    if (value == UINT64_MAX && Everything3_GetLastError() != EVERYTHING3_OK)
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "Everything IPC request failed");
+    *out = known_modified(value);
+    return true;
+}
+
+static unsigned local_year(uint64_t modified)
+{
+    ULARGE_INTEGER value;
+    FILETIME utc;
+    FILETIME local;
+    SYSTEMTIME system_time;
+
+    if (modified == UINT64_MAX)
+        return 0;
+    value.QuadPart = modified;
+    utc.dwLowDateTime = value.LowPart;
+    utc.dwHighDateTime = value.HighPart;
+    if (!FileTimeToLocalFileTime(&utc, &local) ||
+        !FileTimeToSystemTime(&local, &system_time))
+        return 0;
+    return system_time.wYear;
+}
+
+static const char *size_bucket(uint64_t size)
+{
+    if (size == UINT64_MAX)
+        return "unknown";
+    if (size == 0)
+        return "0";
+    if (size < UINT64_C(1024))
+        return "1-1023";
+    if (size < UINT64_C(1048576))
+        return "1KiB-1MiB";
+    if (size < UINT64_C(1073741824))
+        return "1MiB-1GiB";
+    return "1GiB+";
+}
+
+bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
+              SIZE_T index, const Request *req, Error *err)
+{
+    AggRow loaded;
+    size_t path_length = 0;
+    bool need_path;
+    bool need_modified;
+    bool filter_name_year;
+
+    memset(&loaded, 0, sizeof(loaded));
+    loaded.size = UINT64_MAX;
+    loaded.modified = UINT64_MAX;
+    if (row == NULL || results == NULL || req == NULL)
+        return row_fail(err, "INVALID_ARGUMENT", "invalid aggregate row request");
+
+    if (!read_size(results, index, &loaded.size, err))
+        goto failed;
+    filter_name_year = has_year_filter(req);
+    need_path = filter_name_year || req->top != 0 ||
+                (req->group_by &
+                 (GROUP_EXT | GROUP_DIR | GROUP_NAME_YEAR)) != 0;
+    need_modified = req->top != 0 || (req->group_by & GROUP_YEAR) != 0;
+    if (need_path) {
+        if (!fetch_full_path(results, index, &loaded.path,
+                             &path_length, err))
+            goto failed;
+    }
+    if (need_modified) {
+        if (!read_modified(results, index, &loaded.modified, err))
+            goto failed;
+    }
+    if ((req->group_by & GROUP_DIR) != 0) {
+        if (!derive_directory(loaded.path, path_length,
+                              &loaded.directory, err))
+            goto failed;
+    }
+    if ((req->group_by & GROUP_EXT) != 0) {
+        if (!derive_extension(loaded.path, path_length,
+                              &loaded.extension, err))
+            goto failed;
+    }
+    if ((req->group_by & GROUP_YEAR) != 0)
+        loaded.year = local_year(loaded.modified);
+    if (filter_name_year || (req->group_by & GROUP_NAME_YEAR) != 0)
+        loaded.name_year = derive_name_year(loaded.path, path_length);
+    if ((req->group_by & GROUP_SIZE) != 0)
+        loaded.bucket = size_bucket(loaded.size);
+    *row = loaded;
+    return true;
+
+failed:
+    free_row(&loaded);
+    return false;
+}
+
+void free_row(AggRow *row)
+{
+    if (row == NULL)
+        return;
+    free(row->path);
+    free(row->directory);
+    free(row->extension);
+    memset(row, 0, sizeof(*row));
+}
+
+static yyjson_mut_val *wide_string_value(yyjson_mut_doc *doc,
+                                         const wchar_t *text)
+{
+    char *utf8 = NULL;
+    size_t length;
+    size_t utf8_length = 0;
+    yyjson_mut_val *value = NULL;
+
+    if (doc == NULL || text == NULL)
+        return NULL;
+    length = wcslen(text);
+    if (wide_to_utf8(text, length, &utf8, &utf8_length)) {
+        value = yyjson_mut_strncpy(doc, utf8, utf8_length);
+        free(utf8);
+    }
+    return value;
+}
+
+yyjson_mut_val *row_path(yyjson_mut_doc *doc, const AggRow *row)
+{
+    if (doc == NULL || row == NULL)
+        return NULL;
+    return wide_string_value(doc, row->path);
+}
+
+yyjson_mut_val *row_key(yyjson_mut_doc *doc, const AggRow *row, uint32_t by)
+{
+    if (doc == NULL || row == NULL)
+        return NULL;
+    switch (by) {
+    case GROUP_EXT:
+        return wide_string_value(doc, row->extension);
+    case GROUP_DIR:
+        return wide_string_value(doc, row->directory);
+    case GROUP_YEAR:
+        if (row->year == 0)
+            return yyjson_mut_null(doc);
+        return yyjson_mut_uint(doc, (uint64_t)row->year);
+    case GROUP_NAME_YEAR:
+        if (row->name_year == 0)
+            return yyjson_mut_null(doc);
+        return yyjson_mut_uint(doc, (uint64_t)row->name_year);
+    case GROUP_SIZE: {
+        const char *bucket = row->bucket != NULL
+                           ? row->bucket : size_bucket(row->size);
+        return yyjson_mut_strncpy(doc, bucket, strlen(bucket));
+    }
+    default:
+        return NULL;
+    }
+}
+
+static bool format_utc(uint64_t modified, char output[21])
+{
+    ULARGE_INTEGER value;
+    FILETIME utc;
+    SYSTEMTIME system_time;
+    int written;
+
+    if (modified == 0 || modified == UINT64_MAX)
+        return false;
+    value.QuadPart = modified - modified % UINT64_C(10000000);
+    utc.dwLowDateTime = value.LowPart;
+    utc.dwHighDateTime = value.HighPart;
+    if (!FileTimeToSystemTime(&utc, &system_time))
+        return false;
+    written = snprintf(output, 21, "%04u-%02u-%02uT%02u:%02u:%02uZ",
+                       system_time.wYear, system_time.wMonth, system_time.wDay,
+                       system_time.wHour, system_time.wMinute,
+                       system_time.wSecond);
+    return written == 20;
+}
+
+yyjson_mut_val *row_item(yyjson_mut_doc *doc, const AggRow *row)
+{
+    char *utf8 = NULL;
+    size_t utf8_length = 0;
+    bool has_utf8;
+    yyjson_mut_val *item;
+    char modified_utc[21];
+
+    if (doc == NULL || row == NULL || row->path == NULL)
+        return NULL;
+    has_utf8 = wide_to_utf8(row->path, wcslen(row->path),
+                            &utf8, &utf8_length);
+    item = yyjson_mut_obj(doc);
+    if (item == NULL) {
+        free(utf8);
+        return NULL;
+    }
+    if (!has_utf8 ||
+        !yyjson_mut_obj_add_strncpy(doc, item, "path", utf8, utf8_length)) {
+        free(utf8);
+        return NULL;
+    }
+    free(utf8);
+    if (row->size == UINT64_MAX) {
+        if (!yyjson_mut_obj_add_null(doc, item, "size_bytes"))
+            return NULL;
+    } else if (!yyjson_mut_obj_add_uint(doc, item, "size_bytes", row->size)) {
+        return NULL;
+    }
+    if (format_utc(row->modified, modified_utc)) {
+        if (!yyjson_mut_obj_add_strncpy(doc, item, "modified_utc",
+                                        modified_utc, 20))
+            return NULL;
+    } else if (!yyjson_mut_obj_add_null(doc, item, "modified_utc")) {
+        return NULL;
+    }
+    return item;
+}

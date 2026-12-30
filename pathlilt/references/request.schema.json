@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PathLilt JSONL intent request",
+  "description": "Validates one parsed JSON value from a PathLilt JSONL line when intent is used. intent is required; legacy requests without intent are outside this schema. This verifies object shape, exact per-intent key allowlists and required keys, types and Draft 2020-12 integer bounds, mutual exclusion of the four year filters, filtered-only scan_limit for non-aggregating intents, group_by syntax and distinctness, group_limit dependency on group_by, and query control/whitespace characters. The native worker and parse_request remain the final authority. The schema cannot enforce the 65536-byte JSONL line limit, valid UTF-8 or duplicate JSON object members, yyjson's lexical integer encoding (1.0 and 1e3 are rejected natively although JSON Schema treats them as integers), query's INT_MAX byte bound, or offset + limit <= 2147483647.",
+  "type": "object",
+  "required": [
+    "query",
+    "intent"
+  ],
+  "properties": {
+    "query": {
+      "$ref": "#/$defs/query"
+    },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "count",
+        "paths",
+        "latest",
+        "largest",
+        "summary",
+        "groups",
+        "sizes",
+        "top"
+      ]
+    },
+    "max_bytes": {
+      "$ref": "#/$defs/max_bytes"
+    },
+    "name_year": {
+      "type": "integer",
+      "minimum": 1900,
+      "maximum": 2099
+    },
+    "name_year_missing": {
+      "type": "boolean",
+      "const": true
+    },
+    "name_year_in": {
+      "$ref": "#/$defs/year_set"
+    },
+    "name_year_not_in": {
+      "$ref": "#/$defs/year_set"
+    }
+  },
+  "allOf": [
+    {
+      "$ref": "#/$defs/at_most_one_year_filter"
+    },
+    {
+      "oneOf": [
+        {
+          "title": "count",
+          "properties": {
+            "intent": {
+              "const": "count"
+            },
+            "scan_limit": {
+              "$ref": "#/$defs/scan_limit"
+            }
+          },
+          "dependentSchemas": {
+            "scan_limit": {
+              "$ref": "#/$defs/year_filter_required"
+            }
+          }
+        },
+        {
+          "title": "paths, latest, largest",
+          "properties": {
+            "intent": {
+              "enum": [
+                "paths",
+                "latest",
+                "largest"
+              ]
+            },
+            "limit": {
+              "$ref": "#/$defs/limit"
+            },
+            "offset": {
+              "$ref": "#/$defs/offset"
+            },
+            "include_meta": {
+              "$ref": "#/$defs/boolean"
+            },
+            "scan_limit": {
+              "$ref": "#/$defs/scan_limit"
+            }
+          },
+          "dependentSchemas": {
+            "scan_limit": {
+              "$ref": "#/$defs/year_filter_required"
+            }
+          }
+        },
+        {
+          "title": "summary",
+          "properties": {
+            "intent": {
+              "const": "summary"
+            },
+            "scan_limit": {
+              "$ref": "#/$defs/scan_limit"
+            }
+          }
+        },
+        {
+          "title": "groups, sizes",
+          "properties": {
+            "intent": {
+              "enum": [
+                "groups",
+                "sizes"
+              ]
+            },
+            "group_by": {
+              "$ref": "#/$defs/group_by"
+            },
+            "group_limit": {
+              "$ref": "#/$defs/group_limit"
+            },
+            "scan_limit": {
+              "$ref": "#/$defs/scan_limit"
+            }
+          },
+          "required": [
+            "group_by"
+          ]
+        },
+        {
+          "title": "top",
+          "properties": {
+            "intent": {
+              "const": "top"
+            },
+            "top": {
+              "$ref": "#/$defs/top"
+            },
+            "rank": {
+              "$ref": "#/$defs/rank"
+            },
+            "group_by": {
+              "$ref": "#/$defs/group_by"
+            },
+            "group_limit": {
+              "$ref": "#/$defs/group_limit"
+            },
+            "scan_limit": {
+              "$ref": "#/$defs/scan_limit"
+            }
+          },
+          "required": [
+            "top"
+          ],
+          "dependentRequired": {
+            "group_limit": [
+              "group_by"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "boolean": {
+      "type": "boolean"
+    },
+    "max_bytes": {
+      "type": "integer",
+      "minimum": 128,
+      "maximum": 16777216
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50000
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "top": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+    },
+    "rank": {
+      "type": "string",
+      "enum": [
+        "largest",
+        "smallest",
+        "latest",
+        "oldest"
+      ]
+    },
+    "group_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "scan_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 250000
+    },
+    "year_set": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 201,
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2099
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "group_by": {
+      "type": "string",
+      "maxLength": 46,
+      "pattern": "^(?:extension|directory|year|size_bucket|name_year)(?:,(?:extension|directory|year|size_bucket|name_year)){0,4}(?![\\s\\S])",
+      "not": {
+        "pattern": "^(?:[^,]*,){0,4}(?:extension,(?:[^,]*,){0,4}extension|directory,(?:[^,]*,){0,4}directory|year,(?:[^,]*,){0,4}year|size_bucket,(?:[^,]*,){0,4}size_bucket|name_year,(?:[^,]*,){0,4}name_year)(?:,|$)"
+      }
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "anyOf": [
+          {
+            "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+          },
+          {
+            "pattern": "^[\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]*$"
+          }
+        ]
+      }
+    },
+    "year_filter_required": {
+      "anyOf": [
+        {
+          "required": [
+            "name_year"
+          ]
+        },
+        {
+          "required": [
+            "name_year_missing"
+          ]
+        },
+        {
+          "required": [
+            "name_year_in"
+          ]
+        },
+        {
+          "required": [
+            "name_year_not_in"
+          ]
+        }
+      ]
+    },
+    "at_most_one_year_filter": {
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "name_year",
+              "name_year_missing"
+            ]
+          },
+          {
+            "required": [
+              "name_year",
+              "name_year_in"
+            ]
+          },
+          {
+            "required": [
+              "name_year",
+              "name_year_not_in"
+            ]
+          },
+          {
+            "required": [
+              "name_year_missing",
+              "name_year_in"
+            ]
+          },
+          {
+            "required": [
+              "name_year_missing",
+              "name_year_not_in"
+            ]
+          },
+          {
+            "required": [
+              "name_year_in",
+              "name_year_not_in"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

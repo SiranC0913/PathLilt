@@ -1,0 +1,392 @@
+# PathLilt 原生入口
+
+`0.6.0-rc.5` 是面向 Windows x64 的 C17 发布候选版，只支持当前正在运行的 Everything 1.5，通过 SDK3 命名管道访问指定实例的当前索引。它不适用于其他操作系统或架构、Everything 1.4、离线索引或未运行实例；不递归磁盘，也不维护独立索引。除 RC2 引入、RC3 扩展的年份过滤在本地判定文件名年份外，查询表达式与排序均由 Everything 执行。
+
+`0.6.0-rc.5` 更新版本字符串，完整继承 `0.6.0-rc.3` 的 CLI、JSONL Worker、旧查询与旧 `--aggregate`、小写 `intent`、精简输出、年份过滤和 `max_bytes` 输出上限协议，原生协议不变。RC3 引入的顶层 `name_year_in`/`name_year_not_in` 年份集合过滤及 CLI 选项 `--name-year-in LIST`/`--name-year-not-in LIST` 继续可用。所有查询的必填 `query` 不变。原生 Skill 见 [pathlilt/SKILL.md](../pathlilt/SKILL.md)。
+
+## 命令与参数
+
+~~~text
+pathlilt.exe [--instance NAME] --query TEXT [年份过滤] [--max-bytes N] [--sort name|path|size|extension|modified|created] [--descending] [--limit 1..50000] [--offset 0..2147483647] [--include-meta] [--count-only]
+pathlilt.exe [--instance NAME] --query TEXT --aggregate [年份过滤] [--max-bytes N] [--group-by DIMS] [--rank largest|smallest|latest|oldest --top 1..50] [--group-limit 1..1000] [--scan-limit 1..250000]
+pathlilt.exe [--instance NAME] --query TEXT --intent INTENT [年份过滤] [--max-bytes N] [该 intent 允许的参数]
+pathlilt.exe [--instance NAME] --worker
+pathlilt.exe --help | --version
+
+年份过滤: --name-year N (1900..2099) | --name-year-missing | --name-year-in LIST | --name-year-not-in LIST
+年份集合 LIST: 逗号分隔的年份 1900..2099 或 missing，1..201 项且不可重复；不允许空格、前导零或空项
+非聚合查询仅在启用年份过滤时可额外使用 --scan-limit 1..250000
+~~~
+
+`--help` 和 `--version` 均单独使用。`--instance NAME` 只能用于启动，省略时连接默认实例；指定实例不可用时返回 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`，不回退默认实例。`--worker` 启动命令行只接受可选的 `--instance NAME`。所有查询模式均支持输出上限：CLI 用 `--max-bytes N`，Worker 在每个 JSONL 请求用 `max_bytes`，范围为整数 `128..16777216`，详见下文“错误与输出上限”。未启用年份过滤的普通搜索默认可命中目录；只查文件时可使用 `file:` 修饰符，如 `'file: ext:log'`。启用任一年份过滤后只命中文件。
+
+### 旧接口（保留）
+
+- `--instance NAME` 可选，只可在启动时指定。省略时连接默认实例。指定后只连接该实例，目标不可用时返回 `EVERYTHING_NOT_RUNNING`、`exit` 为 8，严禁回退到默认实例。
+- `--query TEXT` 必填，不得为空白或包含控制字符。文本交给 Everything 作为原生表达式，其语法与匹配语义由目标索引解释，PathLilt 不声称预先验证表达式语法。
+- `--sort` 取 `name`、`path`、`size`、`extension`、`modified`、`created`，默认 `name`。默认升序，`--descending` 改为降序。
+- `--limit` 为 `1..50000` 的整数，默认 `50`。`--offset` 为零基整数 `0..2147483647`，默认 `0`。有效 `offset + limit <= 2147483647`。
+- `--include-meta` 返回分页元数据。`--count-only` 只返回匹配总数。`--count-only` 与显式给出的 `--limit`、`--offset`、`--include-meta` 互斥，给出默认值也拒绝。`--sort`、`--descending` 不在互斥项内。
+
+### 旧聚合模式（保留）
+
+CLI 使用无值的 `--aggregate` 开关。Worker 请求必须显式提供 JSON 布尔字段 `"aggregate":true`，仅写聚合专用参数不算启用聚合。`--query`、`--instance` 及其连接语义不变，聚合对原生 `--query` 的命中项进行统计。
+
+聚合专用参数如下。除启用年份过滤时 `scan_limit` 也可用于非聚合查询外，其余参数只可在聚合模式下使用。
+
+| CLI 参数 | JSONL 字段 | 类型、范围与默认值 | 语义 |
+|---|---|---|---|
+| `--group-by DIMS` | `group_by` | 逗号分隔、无空格的小写字符串。省略时不分组 | 从 `extension`、`directory`、`year`、`size_bucket`、`name_year` 中取任意不重复组合 |
+| `--rank RANK` | `rank` | `largest`、`smallest`、`latest`、`oldest`，默认 `largest` | 仅可与显式 `top` 一起使用 |
+| `--top N` | `top` | 整数 `1..50`。省略时为默认值 `0`，表示未指定 | 分组时是每组 Top N，不分组时是全局 Top N |
+| `--group-limit N` | `group_limit` | 整数 `1..1000`，默认 `50` | 仅分组聚合可用，只截断 `groups` 显示 |
+| `--scan-limit N` | `scan_limit` | 整数 `1..250000`，默认 `100000` | 限制聚合一次取回的命中项数量；年份过滤下为过滤前候选硬上限 |
+
+启用聚合后，旧查询参数中的 `limit`、`offset`、`sort`、`descending`、`count_only`、`include_meta` 任意一个显式出现都与 `aggregate:true` 互斥，即使显式值等于默认值或为 `false` 也拒绝。CLI 对应 `--limit`、`--offset`、`--sort`、`--descending`、`--count-only`、`--include-meta`。`rank` 缺少显式 `top`、非分组请求给出 `group_limit` 均属于非法请求。非聚合请求不得给出 `group_by`、`rank`、`top`、`group_limit`；未启用年份过滤时也不得给出 `scan_limit`，启用年份过滤的非聚合请求仅可额外使用 `scan_limit`。旧请求可省略 `intent`，未启用年份过滤时字段与响应均不改。
+
+### Intent 路由
+
+`--intent INTENT` 与 JSONL `intent` 可选，值必须是下列小写字符串之一，大小写不符即拒绝。`query` 始终必填。**出现 `intent` 时，除 `query`、`intent`、`max_bytes`、年份过滤字段（及仅用于启动的 `--instance`）外，只允许出现下表列出的该 intent 参数。** 显式 `aggregate`、`count_only`、`sort`、`descending` 以及任何未列参数都会被拒绝，即使值为 `false` 或与默认值相同。所有 `intent` 都可与四种年份过滤字段组合；`count`、`paths`、`latest`、`largest` 这四种非聚合 intent 在启用年份过滤时额外允许 `scan_limit`。
+
+| `intent` | 除上述公共项外允许的参数 | 行为与响应 |
+|---|---|---|
+| `count` | 无；启用年份过滤时另可 `scan_limit` | 等同旧 `count_only`，返回整数 |
+| `paths` | `limit`、`offset`、`include_meta`；启用年份过滤时另可 `scan_limit` | 旧路径查询，默认 `sort=name`、升序、`limit=50`、`offset=0`；`include_meta` 返回旧分页对象 |
+| `latest` | `limit`、`offset`、`include_meta`；启用年份过滤时另可 `scan_limit` | 固定按 `modified` 降序的旧路径查询，未给 `limit` 时为 `5` |
+| `largest` | `limit`、`offset`、`include_meta`；启用年份过滤时另可 `scan_limit` | 固定按 `size` 降序的旧路径查询，未给 `limit` 时为 `5` |
+| `summary` | `scan_limit` | 聚合扫描汇总，返回精简格式 |
+| `groups` | 必填 `group_by`；可选 `group_limit`、`scan_limit` | 原分组聚合，返回精简行数组 |
+| `sizes` | 必填 `group_by`；可选 `group_limit`、`scan_limit` | 原分组聚合，返回含大小统计的精简行数组 |
+| `top` | 必填 `top`；可选 `rank`、`group_by`、`scan_limit`，分组时另可 `group_limit` | 原排名聚合，返回精简格式；`group_limit` 仅在同时给出 `group_by` 时允许 |
+
+除 `latest`、`largest` 的默认 `limit=5` 外，所有范围和默认值沿用旧接口：`limit` 为 `1..50000`、`offset` 为 `0..2147483647` 且 `offset + limit <= 2147483647`，`top` 为 `1..50`，`rank` 默认 `largest`，`group_limit` 默认 `50`，`scan_limit` 默认 `100000`。JSONL 字段名带下划线，CLI 对应参数带连字符，例如 `group_by` 对应 `--group-by`。
+
+### 分组维度与 Top 行保留
+
+- `name_year` 是第五个分组维度，可与既有维度组成任意不重复组合。完整 `--aggregate`（Worker 为 `"aggregate":true`）与精简 `intent` 的 `groups`、`sizes` 及带 `group_by` 的 `top` 都支持该维度。固定维度顺序为 `extension`、`directory`、`year`、`size_bucket`、`name_year`，分组排序规则不变。
+- `year` 表示运行环境本地时区的文件修改年份。`name_year` 只从文件名本体（去掉最后一个扩展名并排除父目录）取值，与修改时间无关。未命中时对外为 `null`，内部以无符号 `0` 保存，因此按该维度升序比较时排在命中年份之前。原生枚举为 `GROUP_NAME_YEAR = 16`，聚合行对应 `AggRow.name_year`。详细定义与示例见下文“分组维度与缺失值”。
+- 分组聚合按组累加，仅在请求 `top` 时保留该组排名所需候选；无分组 `top` 限量保留最佳 N 个内部候选行。这些内部处理不减少 SDK 读取的命中项，也不改变 `scan_limit`、缺失属性排除规则、平局规则、分组排序或最终排名语义。
+
+## RC2 年份过滤
+
+`0.6.0-rc.2` 在 CLI、JSONL Worker、旧查询、旧 `--aggregate` 和所有 `intent` 上统一新增文件名年份过滤。`query` 仍必填，不能用年份过滤替代。
+
+| 用途 | CLI | JSONL 顶层字段 | 类型与取值 |
+|---|---|---|---|
+| 指定文件名年份 | `--name-year N` | `name_year` | JSON 整数或 CLI 十进制整数 `1900..2099` |
+| 指定文件名无年份 | `--name-year-missing` | `name_year_missing` | JSON 布尔值只允许 `true`；`false`、数字、字符串和 `null` 均拒绝 |
+
+两项过滤互斥，同时给出或重复给出同一项都会被拒绝。省略两项即不启用过滤，原接口行为完全不变。JSONL 中顶层整数字段 `name_year` 是年份过滤器，与 `group_by` 字符串中的同名分组维度作用不同，二者可以同时使用。
+
+原生请求结构约定：`Request` 新增 `uint32_t name_year`（`0` 表示未设置）和 `bool name_year_missing`。JSON/CLI 的 `name_year` 只接受 `1900..2099`，内部未命中使用 `0`。年份解析复用 `row.c` 的 `derive_name_year(const wchar_t *path, size_t length)`，RC2 将其改为非 `static` 函数，使过滤路径与 `name_year` 分组维度共用同一判定规则。
+
+- **仅文件命中**：启用任一过滤器时，目录永远不会命中过滤结果；未启用过滤的请求仍按 Everything 原查询返回目录。
+- **判定规则**：只看去掉最后一个扩展名后的文件名本体，排除父目录；取文件名本体中第一个长度恰为 4、前后不是数字且数值在 `1900..2099` 的连续 ASCII 数字串。`name_year_missing` 只命中该函数返回未命中的文件。
+- **处理顺序**：Everything 原生查询表达式与排序不改。PathLilt 先按该排序完整取得全部候选（候选包含目录），再在本地执行年份过滤，最后对过滤后的文件执行 `offset`/`limit` 分页、`count_only` 计数、聚合或排名。分页、计数、聚合和排名都不会把目录或其他年份计入。
+- **`scan_limit`**：年份过滤下默认 `100000`，可显式设 `1..250000`；上限按过滤前的候选总数判断，包含随后会被排除的目录。非聚合查询仅在启用年份过滤时允许 `scan_limit`（CLI 为 `--scan-limit`）；未启用年份过滤的非聚合查询仍拒绝该参数。聚合查询原本就可设 `scan_limit`。
+- **fail closed**：过滤前候选总数超过 `scan_limit` 时，请求以 `SCAN_LIMIT_EXCEEDED` 失败，`error.exit` 和 CLI 退出码均为 `3`，Worker 输出该行错误后继续处理后续行，不会返回截断或部分结果。这与未启用年份过滤的聚合在扫描不足时返回 `complete:false` 的旧语义不同。
+- **兼容性**：年份过滤可与全部旧接口和全部 `intent` 组合，不改变各接口自己的必填参数或输出形态；未启用年份过滤的所有请求参数、结果和报错行为保持不变。
+
+## RC3 年份集合过滤
+
+`0.6.0-rc.3` 在 CLI、JSONL Worker、旧查询、旧 `--aggregate` 和所有 `intent` 上新增两种顶层集合过滤器。`query` 仍必填，不能用年份集合过滤替代。
+
+| 用途 | CLI | JSONL 顶层字段 | 类型与取值 |
+|---|---|---|---|
+| 指定文件名年份或无年份集合 | `--name-year-in LIST` | `name_year_in` | 数组，含 `1..201` 个互不相同的整数 `1900..2099` 或 `null`（表示无年份） |
+| 排除文件名年份或无年份集合 | `--name-year-not-in LIST` | `name_year_not_in` | 同样为 `1..201` 个互不相同的整数 `1900..2099` 或 `null` |
+
+- **包含与排除**：`name_year_in` 只命中文件名年份在集合中的文件。`name_year_not_in` 排除集合中的文件，其他年份默认保留；无年份文件默认保留，只有排除数组包含 `null` 时才排除无年份文件。例如 `name_year_not_in:[2024,2026]` 保留无年份文件，`[2024,null]` 同时排除 `2024` 与无年份文件。
+- **数组约束**：数组必须包含 `1..201` 个互不相同的元素，每个元素只能是整数 `1900..2099`（含端点）或 JSON `null`。空数组、超过 201 项、重复年份、重复 `null`、范围外整数、布尔值、字符串、浮点数及其他类型均拒绝。`null` 只表示文件名未解析出年份。
+- **CLI 约束**：`LIST` 是逗号分隔的年份或小写 `missing`，其中 `missing` 映射为 JSON `null`。列表须含 `1..201` 个互不相同的项，不允许空格、前导零或空项（包括首尾逗号和连续逗号）；例如 `--name-year-in 2023,2025,missing` 或 `--name-year-not-in 2024,2026`。CLI 将列表转换为数组后复用同一套数组校验。
+- **互斥与兼容**：`name_year`、`name_year_missing`、`name_year_in`、`name_year_not_in` 四者至多给出一项，同时给出或重复给出同一项均拒绝。四种过滤器都只能作为顶层字段，并可与全部旧接口、聚合和 `intent` 组合；省略全部年份过滤器时，旧行为不变。
+- **处理顺序与上限**：RC3 集合过滤复用 RC2 年份过滤路径，只匹配文件，并在 `offset`/`limit` 分页、`count_only` 计数、聚合或排名之前完成过滤。`scan_limit` 仍按过滤前的候选总数判断并包含目录，超过上限返回 `SCAN_LIMIT_EXCEEDED`（退出码 `3`），不返回部分结果。成功时，分页、计数、聚合与排名都只描述过滤后的文件集合。
+
+## RC5 版本更新
+
+`0.6.0-rc.5` 更新对外版本字符串，原生协议与 `0.6.0-rc.3` 完全一致。CLI 参数、JSONL Worker 字段、请求校验、年份过滤、输出结构、错误码与退出码均不变，现有 RC3、RC4 调用无需调整。上方 RC3 年份集合过滤说明作为 RC3 变更历史保留，并继续适用于 RC5。
+
+## PowerShell 7 示例
+
+在仓库根目录完成构建与打包后运行，打包产物位于 `.\outputs\pathlilt\bin\pathlilt.exe`；安装、依赖与状态说明见根 [README.md](../README.md)，协议细节见 [协议速查](../pathlilt/references/queries.md)。以下命令只读取当前 Everything 索引，不附带实测结果：
+
+~~~powershell
+$exe = (Resolve-Path .\outputs\pathlilt\bin\pathlilt.exe).Path
+& $exe --query 'file: ext:log' --aggregate --scan-limit 50000 | ConvertFrom-Json
+# name_year 与旧维度组合，完整聚合和精简输出均支持
+& $exe --query 'file: ext:pdf' --aggregate --group-by 'name_year,extension' --scan-limit 50000 | ConvertFrom-Json
+& $exe --query 'file: ext:pdf' --intent groups --group-by 'name_year,year' --scan-limit 50000 | ConvertFrom-Json
+& $exe --query 'file: ext:log' --intent latest | ConvertFrom-Json
+& $exe --query 'file: ext:log' --intent sizes --group-by 'size_bucket,year' --scan-limit 50000 --max-bytes 65536 | ConvertFrom-Json
+& $exe --query 'file: ext:log' --intent top --rank latest --group-by 'year' --top 3 --group-limit 10 | ConvertFrom-Json
+
+# RC2 年份过滤：仅文件命中，可与旧接口、聚合和 intent 组合
+& $exe --query 'ext:pdf' --name-year 2024 --limit 20 --include-meta | ConvertFrom-Json
+& $exe --query 'ext:pdf' --name-year-missing --count-only --scan-limit 50000 | ConvertFrom-Json
+& $exe --query 'ext:pdf' --name-year 2024 --aggregate --group-by 'extension' --scan-limit 50000 | ConvertFrom-Json
+& $exe --query 'ext:pdf' --name-year 2024 --intent sizes --group-by 'name_year,extension' --scan-limit 50000 | ConvertFrom-Json
+
+# RC3 年份集合过滤：先过滤，再分页、计数或聚合
+& $exe --query 'ext:pdf' --name-year-in 2023,2025,missing --limit 20 --include-meta | ConvertFrom-Json
+& $exe --query 'ext:pdf' --name-year-not-in 2024,2026 --count-only --scan-limit 50000 | ConvertFrom-Json
+& $exe --query 'ext:pdf' --name-year-in 2023,2025,missing --aggregate --group-by 'extension' --scan-limit 50000 | ConvertFrom-Json
+~~~
+
+Windows PowerShell 5.1 读取含非 ASCII 字符的输出时应显式按 UTF-8 解码。发送含非 ASCII 字符的请求时，不要把文本经 PowerShell 5.1 管道直接送给 worker，应向其标准输入写入 UTF-8 字节流。
+
+## JSONL worker
+
+worker 的标准输入是 UTF-8 JSONL，每行一个 JSON 请求对象。标准输出也是 UTF-8，每行直接返回一个与命令行相同结构的结果，不加外层包装。某行出错时返回该行错误对象，随后继续处理下一行。
+
+请求只允许以下小写字段，严格区分类型。字符串不代替布尔值或数字，整数不接受浮点数或字符串，也不接受 `null`（集合数组中的 `null` 除外）。未给 `intent` 时按下表旧规则校验；给出 `intent` 时只允许上文 Intent 路由矩阵中该 intent 的字段。`name_year`、`name_year_missing` 是 RC2 年份过滤字段，`name_year_in`、`name_year_not_in` 是 RC3 年份集合过滤字段；四种字段均由两种请求模式共同接受。
+
+| 字段 | 类型与约束 |
+|---|---|
+| `query` | 必填字符串，非空白、无控制字符，语义同上 |
+| `name_year` | 可选 RC2 年份过滤器。JSON 整数 `1900..2099`，只命中指定文件名年份的文件；与其余三种年份过滤字段互斥 |
+| `name_year_missing` | 可选 RC2 年份过滤器。JSON 布尔值只允许 `true`，只命中文件名未解析出年份的文件；与其余三种年份过滤字段互斥 |
+| `name_year_in` | 可选 RC3 年份集合过滤器。JSON 数组，含 `1..201` 个互不相同的整数 `1900..2099` 或 `null`；只命中集合中的文件名年份或无年份文件。与其余三种年份过滤字段互斥 |
+| `name_year_not_in` | 可选 RC3 年份集合过滤器。JSON 数组，含 `1..201` 个互不相同的整数 `1900..2099` 或 `null`；排除集合中的年份，默认保留无年份文件，数组含 `null` 时才排除无年份文件。与其余三种年份过滤字段互斥 |
+| `sort` | 可选字符串，取值同 `--sort`，默认 `"name"` |
+| `descending` | 可选布尔值，默认 `false` |
+| `limit` | 可选 JSON 整数 `1..50000`，默认 `50` |
+| `offset` | 可选 JSON 整数 `0..2147483647`，默认 `0`，有效和不超过 `2147483647` |
+| `include_meta` | 可选布尔值，默认 `false` |
+| `count_only` | 可选布尔值，默认 `false`。为 `true` 时与显式 `limit`、`offset`、`include_meta` 互斥，即使后者的值是默认值或 `false` |
+| `aggregate` | 聚合时必填 JSON 布尔 `true`。省略时沿用原接口，此时不得携带 `group_by`、`rank`、`top`、`group_limit`；`scan_limit` 仅在同时启用 RC2 年份过滤时可用。字符串 `"true"`、数字 `1` 和 `null` 均不是 `true` |
+| `group_by` | 仅聚合可用。逗号分隔、无空格的小写字符串，取 `extension`、`directory`、`year`、`size_bucket`、`name_year` 的任意不重复组合。省略时不分组 |
+| `rank` | 仅聚合且显式提供 `top` 时可用。取值 `largest`、`smallest`、`latest`、`oldest`，默认 `largest` |
+| `top` | 仅聚合可用。JSON 整数 `1..50`。省略时为默认值 `0`，表示未指定。分组时每组 Top N，不分组时全局 Top N |
+| `group_limit` | 仅分组聚合可用。JSON 整数 `1..1000`，默认 `50`，只截断 `groups` 显示 |
+| `scan_limit` | 可选 JSON 整数 `1..250000`，默认 `100000`。聚合可用；非聚合仅在启用年份过滤时可用。年份过滤下是过滤前候选硬上限，超出返回 `SCAN_LIMIT_EXCEEDED` |
+| `intent` | 可选小写字符串：`count`、`paths`、`latest`、`largest`、`summary`、`groups`、`sizes`、`top`。出现时禁止显式 `aggregate`、`count_only`、`sort`、`descending` 及该 intent 未列参数，即使值为 `false` 或默认值。年份过滤字段对所有 intent 可用，非聚合 intent 在带年份过滤时可另用 `scan_limit` |
+| `max_bytes` | 可选 JSON 整数 `128..16777216`，未指定不限；仅限制成功响应的 UTF-8 字节数，见下文“错误与输出上限” |
+
+未知字段、大小写不符、重复字段（即使值相同）、缺失 `query` 或类型错误都会被拒绝。`--instance` 只能在启动时指定，不能写入请求。每行上限为 65536 字节，按不含 LF 的字节数计算。
+
+~~~json
+{"query":"file: ext:pdf","sort":"size","descending":true,"limit":2,"include_meta":true}
+{"query":"file: ext:log","count_only":true}
+{"query":"file: ext:log","aggregate":true}
+{"query":"file: ext:log","aggregate":true,"rank":"smallest","top":5,"scan_limit":50000}
+{"query":"file: ext:log","aggregate":true,"group_by":"extension,directory","rank":"latest","top":3,"group_limit":10,"scan_limit":50000}
+{"query":"file: ext:log","aggregate":true,"group_by":"extension,directory,year,size_bucket","scan_limit":250000}
+{"query":"file: ext:pdf","aggregate":true,"group_by":"name_year,extension","scan_limit":50000}
+{"query":"file: ext:log","intent":"paths","limit":20,"offset":0,"include_meta":true,"max_bytes":65536}
+{"query":"file: ext:log","intent":"summary","scan_limit":50000}
+{"query":"file: ext:log","intent":"sizes","group_by":"year,extension","group_limit":10,"scan_limit":50000}
+{"query":"file: ext:pdf","intent":"groups","group_by":"extension,name_year","group_limit":10,"scan_limit":50000}
+{"query":"file: ext:log","intent":"top","top":3,"rank":"latest","group_by":"year,extension","group_limit":10}
+{"query":"ext:pdf","name_year":2024,"limit":20}
+{"query":"ext:pdf","name_year_missing":true,"count_only":true,"scan_limit":50000}
+{"query":"ext:pdf","name_year":2024,"aggregate":true,"group_by":"extension","scan_limit":50000}
+{"query":"ext:pdf","name_year":2024,"intent":"top","top":3,"rank":"latest","group_by":"extension","scan_limit":50000}
+{"query":"ext:pdf","name_year_in":[2023,2025,null],"limit":20}
+{"query":"ext:pdf","name_year_not_in":[2024,2026],"count_only":true,"scan_limit":50000}
+{"query":"ext:pdf","name_year_in":[2023,2025,null],"intent":"sizes","group_by":"extension","scan_limit":50000}
+~~~
+
+PowerShell 7 中可将多行请求通过管道送给 `& $exe --worker --instance 'WorkIndex'`，示例见根 [README.md](../README.md)。
+
+## 旧接口输出（响应不变）
+
+标准输出为 UTF-8，正常结果和错误均为 JSON。普通查询返回路径字符串数组，目录路径末尾带 `\`，无匹配返回 `[]`。`--count-only` 返回单个计数整数，例如 `0`。
+
+`--include-meta` 返回 `{items,returned,limit,offset,has_more,next_offset}`。`items` 是本页路径数组，`returned` 是实际返回条数，`limit`、`offset` 是本次生效值，`has_more` 表示后面是否还有匹配，还有匹配时 `next_offset` 为 `offset + returned`，否则为 `null`。无匹配时仍返回完整对象，`items` 为 `[]`、`returned` 为 `0`、`has_more` 为 `false`、`next_offset` 为 `null`。
+
+启用 RC2 年份过滤时，响应结构不变，但 `items`、`returned`、`has_more`、`next_offset` 与 `--count-only` 的结果都针对过滤后的文件集合；目录不会出现在 `items` 中。
+
+## 错误与输出上限
+
+错误统一为 `{error:{code,message,exit}}`，消息文本以实际返回为准。参数或请求错误时 CLI 退出码为 `3`，Worker 按行输出错误后继续。目标实例不可用时 `code` 为 `EVERYTHING_NOT_RUNNING`，`error.exit` 为 `8`。
+
+启用 RC2 年份过滤后，若过滤前的候选总数超过 `scan_limit`，请求 fail closed：不输出任何部分正常结果，返回 `code` 为 `SCAN_LIMIT_EXCEEDED`、`error.exit` 为 `3` 的标准错误，CLI 退出码为 `3`；Worker 输出该行错误后继续处理下一行。
+
+所有查询模式（包括旧接口）均可选设输出上限：CLI 为 `--max-bytes N`，JSONL 为 `max_bytes`。值必须是 `128..16777216` 的整数；省略时不限制。它只计算**成功** JSON（含末尾 LF）的 UTF-8 字节数。超出时不输出任何部分正常结果，而是返回标准错误，`code` 为 `OUTPUT_LIMIT`、`error.exit` 为 `3`；CLI 退出码为 `3`，Worker 输出该行错误后继续处理后续行。错误响应本身不受此上限约束。错误结构示意如下，`message` 以实际返回为准：
+
+~~~json
+{"error":{"code":"OUTPUT_LIMIT","message":"...","exit":3}}
+{"error":{"code":"SCAN_LIMIT_EXCEEDED","message":"...","exit":3}}
+~~~
+
+## 旧 `--aggregate` 输出（响应不变）
+
+未启用 RC2 年份过滤时，聚合成功时返回单个 UTF-8 JSON 对象，顶层字段固定为 `matched`、`scanned`、`complete`、`files`、`folders`、`total_size_bytes`、`unknown_size`、`group_count`、`groups_truncated`、`groups`、`top`。以下对象仅用于示意字段关系，不是实机查询结果：
+
+~~~json
+{
+  "matched": 7,
+  "scanned": 5,
+  "complete": false,
+  "files": 4,
+  "folders": 1,
+  "total_size_bytes": 1537,
+  "unknown_size": 1,
+  "group_count": 2,
+  "groups_truncated": false,
+  "groups": [
+    {
+      "key": {"extension": "log", "year": 2026},
+      "files": 3,
+      "total_size_bytes": 1536,
+      "unknown_size": 1,
+      "top": [
+        {"path": "C:\\Work\\b.log", "size_bytes": 1024, "modified_utc": "2026-03-04T05:06:07Z"},
+        {"path": "C:\\Work\\a.log", "size_bytes": 512, "modified_utc": "2026-01-02T03:04:05Z"}
+      ]
+    },
+    {
+      "key": {"extension": "tmp", "year": null},
+      "files": 1,
+      "total_size_bytes": 1,
+      "unknown_size": 0,
+      "top": [
+        {"path": "C:\\Work\\empty.tmp", "size_bytes": 1, "modified_utc": null}
+      ]
+    }
+  ],
+  "top": []
+}
+~~~
+
+| 字段 | 含义 |
+|---|---|
+| `matched` | Everything 对该 `--query` 的全部命中数，包含目录，不受 `scan_limit` 限制 |
+| `scanned` | 本次实际取回的命中数，包含目录，最多受 `scan_limit` 限制 |
+| `complete` | 布尔值，仅当 `matched == scanned` 时为 `true` |
+| `files` | 实际取回的命中项中，文件的数量 |
+| `folders` | 实际取回的命中项中，目录的数量，`files + folders == scanned` |
+| `total_size_bytes` | 实际取回且已知大小的命中文件大小之和，不含目录，缺失大小不计入 |
+| `unknown_size` | 实际取回的命中文件中，缺失大小的文件数 |
+| `group_count` | 实际取回的命中文件形成的不同组数。不分组时为 `0` |
+| `groups_truncated` | 布尔值，`groups` 是否因 `group_limit` 显示截断。不分组时为 `false` |
+| `groups` | 分组结果数组。不分组时为 `[]` |
+| `top` | 不分组时为全局排名数组。分组时顶层固定为 `[]`，排名放在各组的 `top` 中 |
+
+分组时，每个组对象固定包含 `{key, files, total_size_bytes, unknown_size, top}`。`key` 只含选中的维度。选中 `name_year` 且未命中时，该字段为 `null`。`files` 是该组实际取回的命中文件数，`total_size_bytes` 只累加其中已知大小，`unknown_size` 是该组缺失大小的命中文件数。未指定 `top` 时不生成排名，相应的 `top` 为 `[]`。
+
+`top` 的每一项固定包含 `{path, size_bytes, modified_utc}`。`size_bytes` 是已知大小的字节整数，未知为 `null`。`modified_utc` 是 UTC 秒精度字符串，格式为 `YYYY-MM-DDTHH:MM:SSZ`，未知为 `null`。
+
+### 计数、扫描完整性与显示截断
+
+- 未启用年份过滤的聚合通过 SDK 按 Path 升序只取一次 viewport，不翻页，不递归磁盘。`scan_limit` 控制这次取回的上限，默认 `100000`，有效范围 `1..250000`。
+- 未启用年份过滤时，`matched` 是查询命中总数，`scanned` 是实际取回数。只有 `matched == scanned` 时 `complete` 为 `true`。当 `complete` 为 `false` 时，`files`、`folders`、大小汇总、缺失数、`group_count`、`groups` 和 `top` 都只描述按路径升序取回的那一部分命中项，不能当作完整查询或全库统计。
+- 未启用年份过滤的聚合只统计实际取回的命中文件。目录计入 `matched`、`scanned` 和 `folders`，不计入 `files`、`total_size_bytes`、`unknown_size`、任何分组或 `top`，目录自身的大小也不计入。
+- 启用 RC2 年份过滤时，先按原查询与排序完整取得含目录候选，候选超过 `scan_limit` 直接返回 `SCAN_LIMIT_EXCEEDED`，否则先本地过滤再聚合。成功结果只描述过滤后的文件集合，目录和其他年份都不进入汇总、分组或排名，不会因旧 viewport 窗口而返回部分聚合。
+- `group_count` 是扫描范围内的不同组数。`group_limit` 只截断 `groups` 的显示条数。例如扫描到 120 组、`group_limit` 为 50 时，返回 `group_count: 120`、50 个 `groups` 项和 `groups_truncated: true`。只有 30 组时返回 30 项和 `groups_truncated: false`。这种显示截断不会改变 `complete`、`files`、`folders`、`total_size_bytes`、`unknown_size` 或 `group_count`。
+- 未启用年份过滤时，旧接口的 `--count-only` 只返回整数总命中数，不能与聚合同时使用。聚合中的 `matched` 包含目录，`files` 与 `folders` 只拆分实际取回的部分，`group_count` 则是实际取回文件的组数，三者含义不同。
+- 不分组时 `group_count` 为 `0`、`groups` 为 `[]`、`groups_truncated` 为 `false`，指定 `top` 后 `top` 是全局 Top N。分组时全局 `top` 固定为 `[]`，每组各自生成 Top N。
+
+### 分组维度与缺失值
+
+`--group-by` 与 `group_by` 中的每个维度名必须小写且只出现一次，省略时不分组的规则不变。固定维度顺序为 `extension`、`directory`、`year`、`size_bucket`、`name_year`。
+
+| 维度 | 取值与边界 |
+|---|---|
+| `extension` | 取命中文件名最后一点之后的部分并转小写，不含点。最后一点是首字符或末字符时视为无扩展名，值为 `""`。例如 `.gitignore`、`report.` 都是 `""`，`archive.tar.gz` 是 `"gz"` |
+| `directory` | 命中文件的完整父路径，不带尾随反斜杠，盘根保留。例如 `C:\Work\a.txt` 得 `C:\Work`，`C:\a.txt` 得 `C:\` |
+| `year` | 命中文件修改时间的 Windows 本地年份整数，缺失修改时间时为 `null`。按运行环境本地时区计算，可能与 UTC 年份不同，与文件名无关 |
+| `size_bucket` | 固定字符串之一，边界见下表。缺失大小时为 `"unknown"` |
+| `name_year` | 在文件名本体中取第一个独立且合格的年份数字串。文件名本体指去掉最后一个扩展名后的文件名，排除父目录。候选必须是连续 4 个 ASCII 数字，其前后都不能是数字，数值须在 `1900..2099` 内（含端点），其余字符不限。未命中为 `null` |
+
+| `size_bucket` | 字节数范围 |
+|---|---|
+| `"0"` | 大小等于 `0` |
+| `"1-1023"` | `1..1023` |
+| `"1KiB-1MiB"` | `1024..1048575`，下界含 `1 KiB`，不含上界 `1 MiB` |
+| `"1MiB-1GiB"` | `1048576..1073741823`，下界含 `1 MiB`，不含上界 `1 GiB` |
+| `"1GiB+"` | `1073741824` 及以上 |
+| `"unknown"` | 大小缺失 |
+
+`name_year` 的取值只看文件名本体。例如下面都是取值示意，不是实机查询结果。
+
+| 路径 | 文件名本体 | `name_year` | 原因 |
+|---|---|---|---|
+| `C:\2020\notes.txt` | `notes` | `null` | 父目录中的 `2020` 被排除，文件名本体没有合格数字串 |
+| `Report_2021_2024.final.pdf` | `Report_2021_2024.final` | `2021` | 只去掉最后的 `.pdf`，取本体中第一个合格数字串 |
+| `photo_1899_2000.jpg` | `photo_1899_2000` | `2000` | `1899` 不在 `1900..2099` 内，继续看下一个独立四位数字串 |
+| `v2024a.md` | `v2024a` | `2024` | 数字串前后分别为 `v` 和 `a`，都不是数字，其他字符不限 |
+| `file20240512.txt` | `file20240512` | `null` | 连续数字串有 8 位，不能从中间截取 4 位，前后数字使其不是独立四位数字串 |
+| `report２０２４.txt` | `report２０２４` | `null` | 全角数字不是 ASCII 数字 |
+
+`name_year` 未命中时对外为 JSON `null`，内部以无符号 `0` 保存。因此按该维度升序比较组键时，未命中组排在命中年份之前，但输出仍为 `null`。原生分组枚举新增 `GROUP_NAME_YEAR = 16`，聚合行对应字段为 `AggRow.name_year`。
+
+缺失大小只表现为 `unknown_size` 增加、`size_bucket` 为 `"unknown"` 和 Top 项 `size_bytes` 为 `null`，不会向 `total_size_bytes` 加入任何值。缺失修改时间表现为 `year` 为 `null` 和 Top 项 `modified_utc` 为 `null`，与文件名派生的 `name_year` 无关。无扩展名用空字符串表示，不是 `null`。
+
+### 排序、排名与本地时间
+
+- 扫描顺序由 SDK 固定为 Path 升序，只取一次 viewport。多张结果页的 `offset`、`limit`、`sort` 不参与聚合，也不能与聚合混用。
+- `groups` 仍按 `files` 降序排列。`files` 相同时，按固定维度顺序 `extension`、`directory`、`year`、`size_bucket`、`name_year` 比较已选 `key` 的升序。`name_year` 只追加在该顺序末尾，分组排序规则不变。`group_limit` 在这套顺序之后截断显示。
+- 指定 `top` 且省略 `rank` 时，默认 `largest`。`largest` 和 `smallest` 分别按已知 `size_bytes` 从大到小、从小到大排名。`latest` 和 `oldest` 分别按已知 `modified_utc` 从新到旧、从旧到新排名。
+- 无分组的全局 top（旧 `--aggregate` 与 `intent` 的 `top`）复用已有排名比较器，在扫描时限量保留最佳 N 个内部候选行。分组聚合按组哈希累加，并按需保留每组排名所需候选。这些改动只作用于内部汇总与行保留，不会减少 SDK 读取的命中项或消除读取成本，也不改变 `scan_limit`、匹配数、缺失属性排除规则、平局规则、分组排序或最终排名。本文不据此给出未经实测的耗时或内存结论。
+- 缺失排名属性的文件不参与该次排名。`largest`、`smallest` 排除大小未知的文件，`latest`、`oldest` 排除修改时间未知的文件。未参与排名的文件仍计入 `files` 和所在组的文件统计，大小已知时计入 `total_size_bytes`，大小未知时计入 `unknown_size`，并可出现在另一种属性排名的 Top 项中。
+- 所有 `top` 排名在属性值相同时，按 UTF-16 路径升序打破平局。`modified_utc` 始终以 UTC `YYYY-MM-DDTHH:MM:SSZ` 输出，分组维度 `year` 取本地修改年，两者时区口径不同，`name_year` 则只来自文件名，与修改时间无关。
+
+## 原生 intent 精简输出
+
+精简格式只用于 `intent` 为 `summary`、`groups`、`sizes`、`top` 的请求。`count` 仍返回整数，`paths`、`latest`、`largest` 仍返回旧路径或分页对象；未给 `intent` 的请求（含旧 `--aggregate`）继续使用原有完整格式。启用 RC2/RC3 年份过滤不改变上述输出形态，只改变被统计和返回的文件集合。
+
+- 未启用年份过滤时，四种对象都始终含布尔字段 `complete`，仅当 `matched == scanned` 时为 `true`。只有不完整（`complete:false`）时才额外含 `matched` 和 `scanned`，完整时这两个字段不出现。二者沿用旧口径，均为含目录的命中数，`scanned` 受 `scan_limit` 限制。
+- 启用 RC2/RC3 年份过滤且候选未超过 `scan_limit` 时，过滤前候选已完整取回，精简结果基于过滤后的完整文件集合；候选超过上限则直接返回 `SCAN_LIMIT_EXCEEDED`，不返回精简对象。目录不会进入过滤后的计数、分组或排名。
+- `complete:false` 时，所有文件、目录、大小、分组和排名结果都只描述按 Path 升序实际取回的部分，不代表全部命中或全库。`complete:true` 只表示扫描完整，不表示分组显示未截断；后者由 `groups_truncated` 单独表示。
+- `summary` 另含 `files`、`folders`、`total_size_bytes`、`unknown_size`。未启用年份过滤时沿用旧汇总口径：`files + folders == scanned`，大小只统计实际取回的命中文件，目录不计入大小或 `unknown_size`。启用年份过滤时只统计过滤后的文件。
+- `groups`、`sizes` 及带 `group_by` 的 `top` 是分组格式，另含 `group_count`、`groups_truncated`、`columns`、`rows`。`rows` 是行数组的数组，每行长度等于 `columns`，每个位置对应同名列的值。目录不形成分组；`group_count` 是扫描范围内全部不同组数，`groups_truncated` 表示 `rows` 是否被 `group_limit` 截断。显示顺序仍为 `files` 降序，再按已选维度在固定维度顺序下升序。
+- `groups` 的 `columns` 先按固定顺序 `extension`、`directory`、`year`、`size_bucket`、`name_year` 列出被选维度，再列出 `files`。`sizes` 在其后追加 `total_size_bytes`、`unknown_size`。`groups`、`sizes` 及带 `group_by` 的 `top` 都接受 `name_year`，输入 `group_by` 时只列选中的维度，输出始终采用上述固定顺序。`groups` 与 `sizes` 必须给出 `group_by`，不输出路径。
+- 分组 `top` 的 `columns` 为上述选中维度、`files`、`paths`。每行最后一列是该组按原排名顺序排列的完整路径字符串数组，不是对象；没有合格文件时为 `[]`。`files` 仍计入该组全部扫描文件，包括因大小或修改时间缺失而不参与本次排名的文件。
+- 无分组 `top` 只含公共的 `complete`（不完整时另有 `matched`、`scanned`）和顶层 `paths`。它是按原排名顺序排列的完整路径字符串数组；缺失排名属性的文件不参与，故数组可以短于 `top`。此形态禁止 `group_limit`。其内部候选行保留边界见上文“排序、排名与本地时间”。
+- `year` 缺失时在 `rows` 中保留 JSON `null`，`name_year` 未命中时也在 `rows` 中保留 JSON `null`。无扩展名仍为 `""`，大小缺失的 `size_bucket` 仍为 `"unknown"`。维度、大小桶、排名排除规则及平局规则均沿用上文聚合语义。
+
+以下单行 JSON 仅示意精简格式的字段关系，不是实机查询结果：
+
+~~~json
+{"complete":false,"matched":7,"scanned":5,"files":4,"folders":1,"total_size_bytes":1537,"unknown_size":1}
+{"complete":false,"matched":7,"scanned":5,"group_count":3,"groups_truncated":true,"columns":["extension","year","files"],"rows":[["log",2026,3],["log",null,1]]}
+{"complete":true,"group_count":3,"groups_truncated":false,"columns":["extension","size_bucket","files","total_size_bytes","unknown_size"],"rows":[["log","1-1023",2,513,0],["log","1MiB-1GiB",1,1048576,0],["log","unknown",1,0,1]]}
+{"complete":false,"matched":7,"scanned":5,"group_count":2,"groups_truncated":false,"columns":["extension","year","files","paths"],"rows":[["log",2026,3,["C:\\Work\\b.log","C:\\Work\\c.log"]],["log",null,2,[]]]}
+{"complete":false,"matched":7,"scanned":5,"paths":["C:\\Work\\a.log","C:\\Work\\b.log","C:\\Work\\c.log"]}
+{"complete":false,"matched":7,"scanned":5,"group_count":4,"groups_truncated":true,"columns":["extension","name_year","files"],"rows":[["log",null,2],["log",2024,2],["log",2025,1]]}
+~~~
+
+从上到下依次为：不完整的 `summary`、被 `group_limit` 截断且扫描不完整的 `groups`、完整的 `sizes`、不完整的带分组 `top`、不完整的无分组 `top`、使用 `name_year` 且扫描与显示均不完整的 `groups`。最后一行中，`null` 表示未命中，内部按无符号 `0` 比较，因此在同为 2 个文件时排在 `2024` 前。
+
+## 协议兼容
+
+`0.6.0-rc.5` 不改变原生协议，完整沿用 `0.6.0-rc.3` 的 CLI、JSONL Worker、年份集合过滤、输出与错误语义。以下兼容声明保留为 RC3 的变更记录。
+
+`0.6.0-rc.3` 完整保留 `0.6.0-rc.2` 的单年份过滤以及已有 CLI、JSONL Worker、旧查询、旧 `--aggregate`、`intent`、分组维度、排序、缺失值和 `max_bytes` 输出上限协议。未启用年份过滤时，请求参数、结果结构和报错行为均不改。RC3 新增 `name_year_in`、`name_year_not_in` 两种集合过滤及其 CLI 选项；启用任一年份过滤时，沿用仅文件命中、过滤前候选完整取回、`scan_limit` 适用规则与 `SCAN_LIMIT_EXCEEDED` 失败语义。
+
+## 真实限制与性能提醒
+
+**真实限制**
+
+- 仅支持 Windows x64 与当前正在运行的 Everything 1.5，只查询该实例已建立的索引。不适用于其他操作系统或架构、Everything 1.4、离线索引、未运行实例或未索引内容，也不读取磁盘来补充索引缺失项。
+- 只通过 Everything 1.5 的 SDK3 命名管道通信，指定实例不可用时不会回退默认实例。PathLilt 不重写或预解析 Everything 查询表达式，原生匹配语义由目标索引决定；除 RC2/RC3 年份过滤外，不增加独立的磁盘扫描或索引层。
+- 未启用年份过滤的普通查询可命中目录。启用任一年份过滤后目录永不命中；RC2 的 `name_year` 只支持精确年份 `1900..2099` 或缺失，RC3 的集合字段支持选择至多 201 个不同年份或无年份项，但不支持年份范围、通配年份或按修改时间过滤。文件名年份来自文件名本体，与按 Windows 本地修改时间计算的 `year` 不同。
+- 输出属性受 Everything 返回数据约束。缺失大小表现为 `unknown_size` 增加、`size_bucket:"unknown"` 或 `size_bytes:null`，缺失修改时间表现为 `year:null` 或 `modified_utc:null`；缺失排名属性时不参与对应排名。`modified_utc` 使用 UTC，分组维度 `year` 使用运行环境本地时区。
+- 单页 `limit` 最大 `50000`，`scan_limit` 最大 `250000`，JSONL 每行不含 LF 最多 `65536` 字节，`max_bytes` 只限制成功输出的 UTF-8 字节数。PathLilt 不提供自动翻页、字段对象封装或离线缓存，批量分页需由调用方使用 `offset`/`limit` 完成。
+
+**性能提醒**
+
+- RC2/RC3 年份过滤不会改写为 Everything 原生筛选。每次请求都要先按原查询和排序取回全部候选（含目录），再本地判定并过滤。因此即使最终只输出少量路径或一个计数，仍承担候选读取、路径转换与本地判断的开销；`count` 在启用年份过滤时也不能只依赖 Everything 的总命中数。
+- 年份过滤的 `scan_limit` 按过滤前候选判断，包含随后会被排除的目录，默认 `100000`、最高 `250000`。宽泛查询、`name_year_missing` 或包含集合可能达到上限并返回 `SCAN_LIMIT_EXCEEDED`；调高上限会允许更多候选，也可能增加读取时间与内存。优先缩小原生 `query` 通常比仅堆高上限更直接，PathLilt 不会自动改写查询。
+- 未启用年份过滤的聚合仍最多取 `scan_limit` 条并可能返回 `complete:false`，此时汇总、分组与排名只覆盖取回子集。分组累加、按需 Top 保留和全局 Top 候选裁剪只作用于 SDK 读取后的处理，不会减少 SDK 读取的命中数；多维分组和每组 Top 可能增加内存与输出体积。
+- `max_bytes` 只限制最终成功 JSON 的 UTF-8 字节数，不会中止 SDK 读取、本地过滤或聚合。降低该上限只会让过大结果转为 `OUTPUT_LIMIT`，不能节省扫描成本。
+- 本文不承诺未实测的耗时或内存数字。实际表现取决于 Everything 版本与索引状态、查询表达式、候选规模、系统缓存、分组维度、排名保留量和各项上限。
+
+## 公开源码构建、打包与许可
+
+原生实现使用 C17。在仓库根目录使用 PowerShell 7 执行以下命令，需 Zig `0.13.0`，把 `<zig.exe>` 换为实际路径：
+
+~~~powershell
+pwsh -NoProfile -File native/build.ps1 -Fetch -Zig <zig.exe>
+~~~
+
+构建脚本优先读取仓库根部的 `deps\sources.csv`，按其中 `sdk3-official` 行校验 SDK 归档和路径。`-Fetch` 会下载缺失的 SDK3 与 yyjson 源码并按固定 SHA256 校验；依赖已就绪时可省略 `-Fetch`。脚本只接受 Zig `0.13.0`。链接完成后，脚本验证新输出文件的 `MZ` 与 `PE\0\0` 签名，仅将 COFF `TimeDateStamp` 对应的 4 个字节清零，以固定 PE 构建时间戳并避免该字段随构建时刻变化；不会修改上游依赖文件或 PE 的其他字节。
+
+构建完成后运行打包脚本，可生成可安装的 Skill 根目录：
+
+~~~powershell
+pwsh -NoProfile -File native/package-skill.ps1 -Destination .\outputs\pathlilt
+~~~
+
+脚本将可执行文件放入 `<目标>\bin\pathlilt.exe`，上例即 `.\outputs\pathlilt\bin\pathlilt.exe`，并复制 Skill 说明、协议参考与许可材料；若存在可选的 `pathlilt/references/request.schema.json`，也会复制到 `<目标>\references\request.schema.json`。`-Destination` 指向的目标已存在时，脚本拒绝执行，不会覆盖。PathLilt 自有代码采用 [MIT 许可证](../LICENSE)，第三方声明见 [THIRD-PARTY.md](THIRD-PARTY.md)，打包结果保留 `licenses/Everything3.txt` 与 `licenses/yyjson.txt`。

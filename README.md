@@ -1,0 +1,125 @@
+# PathLilt 0.6.0-rc.5（GitHub 开源预发布）
+
+PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 命名管道只读查询本机正在运行的 Everything 当前索引。程序不使用 `ES.exe`。
+
+本版面向 GitHub 开源预发布用户，适合愿意从公开源码构建、在受控环境试用并反馈问题的人。版本标识为 `0.6.0-rc.5`，原生协议与 `0.6.0-rc.3`、`0.6.0-rc.4` 一致，CLI、JSONL Worker、年份筛选、输出结构和错误语义均未改变，已有 RC3 或 RC4 调用无需调整。本版在公开导出与 Skill 打包中加入 `request.schema.json` 请求参考。支持范围以 Windows x64 与 Everything 1.5 为限，其他系统、架构和 Everything 版本未验证。
+
+## 快速试用
+
+先启动已建立索引的 Everything 1.5。可从本仓库的 Releases 下载 `PathLilt-0.6.0-rc.5-skill-win-x64.zip`，用 `Get-FileHash` 核对同一版本的 SHA-256 清单。将 ZIP 解压到空目录，在该目录打开 PowerShell 7 运行以下命令。
+
+```powershell
+& .\pathlilt\bin\pathlilt.exe --version
+& .\pathlilt\bin\pathlilt.exe --query 'file: ext:pdf' --intent count
+```
+
+第二条命令只返回索引中 PDF 的数量。将完整的 `pathlilt` 子目录复制到智能体的技能目录即可安装。已有同名目录时请先备份。也可以按下文从源码构建。
+
+[Skill](pathlilt/SKILL.md) 负责把自然语言转换为查询。比如“练习资料”可以用“练习”作主题词，要求包含“练习资料”四个连续字时则保留原词。CLI 直接接收 Everything 表达式。使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求，最终以原生校验为准。
+
+## 协议速览
+
+- 旧查询使用 `--query TEXT`，可按 `name`、`path`、`size`、`extension`、`modified`、`created` 排序，支持 `--descending`、`--limit 1..50000`、`--offset`、`--include-meta`、`--count-only`。
+- 完整聚合使用无值的 `--aggregate`。`--group-by` 可从 `extension`、`directory`、`year`、`size_bucket`、`name_year` 组合。`--scan-limit` 默认 `100000`，范围 `1..250000`。
+- 精简 intent 包括 `count`、`paths`、`latest`、`largest`、`summary`、`groups`、`sizes`、`top`。出现 `--intent` 后不得混入未列出的旧参数、显式 `aggregate`、`count_only`、`sort` 或 `descending`。
+- JSONL Worker 使用 `--worker` 启动。标准输入每行一个 UTF-8 JSON 请求，单行上限 65536 字节，标准输出逐行返回结果或该行错误。公开请求结构参考位于 `pathlilt/references/request.schema.json`，打包 Skill 后位于 `references/request.schema.json`。实际可接受字段、组合及错误行为仍以 `--worker` 的运行时校验为准。
+- 输出上限由 CLI 的 `--max-bytes N` 或 Worker 的 `max_bytes` 设置，范围 `128..16777216`。成功结果超过上限时返回 `OUTPUT_LIMIT` 和退出码 `3`，不返回部分数据。
+
+### 年份筛选
+
+- CLI 使用 `--name-year N`、`--name-year-missing`、`--name-year-in LIST` 或 `--name-year-not-in LIST`。
+- JSON 顶层字段使用 `name_year`（整数 `1900..2099`）、`name_year_missing`（仅接受 `true`）、`name_year_in` 或 `name_year_not_in`，四者至多出现一个，旧行为不变。
+- `name_year_in` 与 `name_year_not_in` 的值为 1..201 个互不相同的整数（`1900..2099`）或 `null`，例如 `[2023,2025,null]`。CLI 列表用逗号分隔的年份或 `missing` 表示，如 `--name-year-in '2023,2025,missing'`、`--name-year-not-in '2024,2026'`，不允许空格、前导零或空项。
+- `name_year_in` 仅保留所列名称年份或 `null`。`name_year_not_in` 默认保留无年份文件，只有列表包含 `null`（CLI 为 `missing`）时才排除无年份文件。`name_year` 按现有文件名年份识别结果筛选文件，`name_year_missing` 用于筛选未识别出年份的文件。
+- 年份筛选适用于全部 intent、聚合和旧查询接口，现有必填 `query` 不变。启用年份筛选后只命中文件，目录永不命中。
+- 启用年份筛选后，程序保留原 SDK 查询和排序，先完整取得候选（含目录），再在本地执行年份过滤，之后完成分页、计数、聚合或排名。
+- 启用年份筛选时，`scan_limit` 默认 `100000`，可显式设置为 `1..250000`，CLI 使用 `--scan-limit N`。非聚合请求仅在年份筛选生效时可设置 `scan_limit`。候选数量超过上限时返回 `SCAN_LIMIT_EXCEEDED` 和退出码 `3`，禁止返回部分答案。
+- 未启用年份筛选时，旧接口的查询与结果行为保持不变。
+
+`--query` 是 Everything 原生表达式，PathLilt 不预先验证其语法。默认也命中目录，只查文件时加 `file:`。启用年份筛选后目录始终不命中。指定 `--instance NAME` 时只连接该实例，不可用则返回 `EVERYTHING_NOT_RUNNING` 和退出码 `8`，不会回退到默认实例。`--instance` 仅用于启动，不写入 Worker 请求。
+
+未启用年份筛选时，聚合的 `matched`、`scanned` 含目录，`files`、`folders` 只拆分实际取回的子集。`complete=false` 表示只覆盖 `scan_limit` 内的部分命中，`groups_truncated=true` 只表示显示截断。目录和缺失属性不参与相应的大小统计或排名。
+
+## 从 GitHub 获取、构建与打包
+
+从本项目 GitHub 页面获取公开源码归档并解压，或克隆公开仓库。公开源码不随附预编译可执行文件，需要自行构建。
+
+环境要求为 Windows x64、PowerShell 7 或更高版本、Zig `0.13.0`，以及正在运行并已建立索引的 Everything 1.5。将 `-Zig` 后的占位符替换为本机 `zig.exe` 路径，在源码根目录执行：
+
+```powershell
+pwsh -NoProfile -File .\native\build.ps1 -Fetch -Zig '<本机 zig.exe 路径>'
+```
+
+`-Fetch` 仅在缺少依赖时访问上游，下载和提取内容均按脚本中的固定 SHA-256 校验。已有匹配缓存时可省略。脚本会拒绝错误哈希或非 `0.13.0` 的 Zig。构建产物为 `pathlilt.exe`。
+
+### SDK 工作副本补丁
+
+构建不修改缓存中的上游 Everything SDK3 源码，只修补并编译工作副本：
+
+1. 将 `_everything3_read_journal` 的旧前向声明替换为与实际定义一致的回调签名。
+2. `native\sdk-compat.ps1` 校验比较器原型、排序调用点和二分查找调用点各恰好出现一次，插入 `pathlilt_compare` 适配函数，并让两个调用点改用该适配函数。
+
+补丁前后会核对文本。签名数量、原型或调用点不符合预期，或出现非预期改写时，构建终止。
+
+### Skill 打包
+
+先完成构建，再执行：
+
+```powershell
+pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
+```
+
+`-Destination` 必须尚不存在。打包目录包含精简后的 `SKILL.md`、`LICENSE`、`THIRD-PARTY.md`、`licenses\`、`references\queries.md`、`references\request.schema.json`，以及 `bin\pathlilt.exe`。
+
+### 安装到 Agent
+
+PathLilt 无需系统级安装，也无需修改全局 `PATH`。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
+
+将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.6.0-rc.5`：
+
+```powershell
+$pl = '<pathlilt.exe 实际路径>'
+& $pl --version
+& $pl --query 'file: ext:log' --name-year 2024 --intent count --max-bytes 8192 | ConvertFrom-Json
+& $pl --query 'file: ext:log' --name-year-in '2023,2025,missing' --intent count --max-bytes 8192 | ConvertFrom-Json
+& $pl --query 'file: ext:log' --name-year-not-in '2024,2026' --intent paths --limit 20 --max-bytes 8192 | ConvertFrom-Json
+& $pl --query 'file: ext:log' --aggregate --top 5 | ConvertFrom-Json
+```
+
+## 冒烟测试
+
+完成构建后，在公开源码根目录运行不查询真实索引、不联网的默认检查：
+
+```powershell
+pwsh -NoProfile -File ./smoke-test.ps1
+```
+
+脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.6.0-rc.5` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
+
+```powershell
+pwsh -NoProfile -File ./smoke-test.ps1 -Live
+```
+
+`-Live` 会在本机临时目录创建并清理合成文件和年份样本，再查询 Everything 当前索引，覆盖年份筛选、目录排除、候选上限和失败关闭。未确认可以查询真实索引时不要使用 `-Live`。
+
+## 限制
+
+- 运行环境仅限 Windows x64 与正在运行、已建立索引的 Everything 1.5。已验证基线为 Windows x64 与 Everything `1.5.0.1424b`，其他系统、架构或 Everything 版本未验证，也不支持 Everything 1.4、离线索引或未运行的实例。
+- 只读取本机 Everything 当前索引的命中项及其元数据，不递归遍历磁盘，不搜索文件内容，不提供快照、离线索引或独立解析 Everything 索引文件的能力。
+- 未被 Everything 索引、被其排除规则过滤、位于离线卷或索引尚未更新的内容不在结果中。返回路径和元数据以 Everything 为准。
+- 年份筛选仍需先取得完整候选，候选数量受 `scan_limit` 限制，超过上限会失败。筛选先于分页、计数、聚合和排名，也不支持用范围简写或通配符代替集合枚举。输出上限或候选上限错误都不等于空结果。
+- 单页 `limit` 最大 `50000`，`scan_limit` 最大 `250000`，JSONL 单行上限为 `65536` 字节，`max_bytes` 范围为 `128..16777216`。这些上限不会自动扩展现有索引或产生分页。
+- 返回路径仅作数据处理，调用方不得拼接为命令或脚本执行。
+- 预发布说明只覆盖当前公开源码与已知支持边界，未列出的平台、格式、性能指标或稳定版兼容性不属于已承诺能力。
+
+## 许可、来源与隐私
+
+PathLilt 自有代码采用 MIT 许可证，版权为 `Copyright (c) 2026 PathLilt contributors`，全文见根目录 `LICENSE`。第三方组件、版本、许可及来源清单以根目录 `deps/sources.csv` 为准。分发含第三方组件的二进制时，必须保留相应版权和许可材料。公开源码不随附上游源码，显式使用 `-Fetch` 时由构建脚本按固定校验值获取缓存。
+
+PathLilt 自身不联网、不采集遥测、设备标识或用户标识，也不写入日志文件或持久缓存。运行时，查询文本、可选实例名和参数经本机命名管道交给 Everything，完整路径、大小、修改时间等以 UTF-8 JSON 写到标准输出。Everything 自身的索引及网络行为由其安装和设置决定。
+
+路径和元数据可能泄露目录名、文件名、项目名称及使用习惯。请将查询、标准输出、调用方日志和截图按敏感数据处理，勿公开真实路径、用户名、主机名、内部共享路径、令牌或完整原始日志。提交示例时使用合成路径并脱敏。返回值只作数据，不执行路径内容。
+
+只有显式运行带 `-Fetch` 的构建脚本才会访问上游依赖。默认烟测不联网、不查询真实索引。`-Live` 只在本机创建并清理临时合成文件，再通过命名管道查询本机 Everything。
+
+反馈问题请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 并使用[故障报告模板](.github/ISSUE_TEMPLATE/bug_report.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。

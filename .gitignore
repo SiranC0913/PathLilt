@@ -1,0 +1,22 @@
+# 构建、依赖缓存与打包输出
+/work/
+/outputs/
+/.zig-cache/
+zig-cache/
+zig-out/
+
+# 本机二进制和中间产物
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.zip
+
+# 临时文件和日志
+*.tmp
+*.temp
+*.log
+*.trx

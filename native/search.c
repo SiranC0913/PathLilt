@@ -1,0 +1,359 @@
+#include "aggregate.h"
+
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+static EVERYTHING3_CLIENT *g_client;
+static wchar_t *g_instance;
+
+typedef struct { wchar_t *wide; size_t wide_cap; char *utf8; size_t utf8_cap; } PathBuffers;
+
+static bool fail(Error *err, const char *code, const char *message, int exit_code) {
+    if (err) { err->code = code; err->message = message; err->exit = exit_code; }
+    return false;
+}
+
+static bool api_fail(Error *err, DWORD code) {
+    if (code == EVERYTHING3_ERROR_IPC_PIPE_NOT_FOUND)
+        return fail(err, "EVERYTHING_NOT_RUNNING", "Everything instance is not running", 8);
+    if (code == EVERYTHING3_ERROR_OUT_OF_MEMORY)
+        return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+    return fail(err, "EVERYTHING_IPC_ERROR", "Everything IPC request failed", 7);
+}
+
+static void drop_client(void) {
+    if (g_client) { Everything3_DestroyClient(g_client); g_client = NULL; }
+    free(g_instance); g_instance = NULL;
+}
+
+void close_client(void) {
+    drop_client();
+}
+
+static bool same_instance(const wchar_t *instance) {
+    if (!g_instance || !instance) return g_instance == instance;
+    return wcscmp(g_instance, instance) == 0;
+}
+
+static bool ensure_client(const wchar_t *instance, Error *err) {
+    EVERYTHING3_CLIENT *connected;
+    wchar_t *copy = NULL;
+
+    if (g_client && same_instance(instance)) return true;
+    if (g_client) drop_client();
+    connected = Everything3_ConnectW(instance);
+    if (!connected) return api_fail(err, Everything3_GetLastError());
+    if (instance) {
+        size_t count = wcslen(instance) + 1;
+        copy = (wchar_t *)malloc(count * sizeof(*copy));
+        if (!copy) {
+            Everything3_DestroyClient(connected);
+            return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+        }
+        memcpy(copy, instance, count * sizeof(*copy));
+    }
+    g_client = connected;
+    g_instance = copy;
+    return true;
+}
+
+static bool read_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
+                             PathBuffers *buf, size_t *out_length, Error *err) {
+    SIZE_T needed = Everything3_GetResultFullPathNameW(results, index, NULL, 0);
+    SIZE_T length, wide_cap;
+    wchar_t *wide;
+
+    if (needed < 2 || needed > (SIZE_T)INT_MAX || needed > SIZE_MAX / sizeof(wchar_t) - 1)
+        return fail(err, "EVERYTHING_IPC_ERROR", "invalid result path", 7);
+    wide_cap = (size_t)needed + 1;
+    if (wide_cap > buf->wide_cap) {
+        wide = (wchar_t *)realloc(buf->wide, wide_cap * sizeof(*wide));
+        if (!wide) return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+        buf->wide = wide; buf->wide_cap = wide_cap;
+    }
+    length = Everything3_GetResultFullPathNameW(results, index, buf->wide, needed);
+    if (!length || length >= needed || buf->wide[length] != L'\0')
+        return fail(err, "EVERYTHING_IPC_ERROR", "invalid result path", 7);
+    if (Everything3_IsFolderResult(results, index)) {
+        if (buf->wide[length - 1] == L'/') {
+            buf->wide[length - 1] = L'\\';
+        } else if (buf->wide[length - 1] != L'\\') {
+            buf->wide[length++] = L'\\';
+            buf->wide[length] = L'\0';
+        }
+    }
+    if (length > (SIZE_T)INT_MAX)
+        return fail(err, "EVERYTHING_IPC_ERROR", "result path is too long", 7);
+    *out_length = (size_t)length;
+    return true;
+}
+
+static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
+                             PathBuffers *buf, size_t length, Error *err) {
+    size_t utf8_len;
+    char *utf8;
+    int converted;
+
+    converted = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buf->wide,
+                                    (int)length, NULL, 0, NULL, NULL);
+    if (converted <= 0)
+        return fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path", 7);
+    utf8_len = (size_t)converted;
+    if (utf8_len > buf->utf8_cap) {
+        utf8 = (char *)realloc(buf->utf8, utf8_len);
+        if (!utf8) return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+        buf->utf8 = utf8; buf->utf8_cap = utf8_len;
+    }
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buf->wide, (int)length,
+                            buf->utf8, converted, NULL, NULL) != converted)
+        return fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path", 7);
+    if (!yyjson_mut_arr_add_strncpy(doc, items, buf->utf8, utf8_len))
+        return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+    return true;
+}
+
+static bool append_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
+                        const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
+                        PathBuffers *buf, Error *err) {
+    size_t length;
+
+    if (!read_result_path(results, index, buf, &length, err))
+        return false;
+    return append_utf8_path(doc, items, buf, length, err);
+}
+
+bool run_query(const Request *req, const wchar_t *instance,
+               yyjson_mut_doc *doc, Error *err) {
+    EVERYTHING3_SEARCH_STATE *state = NULL;
+    EVERYTHING3_RESULT_LIST *results = NULL;
+    yyjson_mut_val *items = NULL, *root = NULL;
+    PathBuffers buf = {0};
+    SIZE_T total, viewport, take, wanted_offset, index;
+    bool retried = false, need_path, need_modified, name_year_filter;
+
+    if (!req || !req->query || !doc ||
+        (!req->aggregate && req->count_only &&
+         (req->offset != 0 || req->limit != 50 || req->include_meta)))
+        return fail(err, "INVALID_ARGUMENT", "invalid request", 3);
+    name_year_filter = has_year_filter(req);
+    if ((req->name_year != 0 &&
+         (req->name_year < 1900 || req->name_year > 2099)) ||
+        (req->name_year != 0 && req->name_year_missing))
+        return fail(err, "INVALID_ARGUMENT", "invalid request parameters", 3);
+    if (req->aggregate) {
+        if (req->scan_limit < 1 || req->scan_limit > 250000)
+            return fail(err, "INVALID_ARGUMENT", "invalid request parameters", 3);
+    } else {
+        if (req->limit < 1 || req->limit > 50000 || req->offset > 2147483647U ||
+            (uint64_t)req->offset + req->limit > 2147483647ULL ||
+            req->sort == EVERYTHING3_INVALID_PROPERTY_ID ||
+            (name_year_filter &&
+             (req->scan_limit < 1 || req->scan_limit > 250000)))
+            return fail(err, "INVALID_ARGUMENT", "invalid request parameters", 3);
+    }
+    if (!ensure_client(instance, err)) return false;
+
+    state = Everything3_CreateSearchState();
+    if (!state) {
+        fail(err, "OUT_OF_MEMORY", "Everything SDK ran out of memory", 7);
+        goto done;
+    }
+    if (!Everything3_SetSearchTextW(state, req->query)) {
+        api_fail(err, Everything3_GetLastError());
+        goto done;
+    }
+    if (req->aggregate) {
+        need_path = name_year_filter || req->top > 0 ||
+                    (req->group_by & (GROUP_EXT | GROUP_DIR | GROUP_NAME_YEAR)) != 0;
+        need_modified = req->top > 0 || (req->group_by & GROUP_YEAR) != 0;
+        if (!Everything3_AddSearchSort(state, EVERYTHING3_PROPERTY_ID_PATH, TRUE) ||
+            !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_SIZE) ||
+            (need_path &&
+             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_FULL_PATH)) ||
+            (need_modified &&
+             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_DATE_MODIFIED))) {
+            api_fail(err, Everything3_GetLastError());
+            goto done;
+        }
+        wanted_offset = 0;
+        take = (SIZE_T)req->scan_limit;
+    } else {
+        need_path = name_year_filter || !req->count_only;
+        if (!Everything3_AddSearchSort(state, req->sort, req->descending ? FALSE : TRUE) ||
+            (need_path &&
+             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_FULL_PATH))) {
+            api_fail(err, Everything3_GetLastError());
+            goto done;
+        }
+        if (name_year_filter) {
+            wanted_offset = 0;
+            take = (SIZE_T)req->scan_limit;
+        } else {
+            wanted_offset = req->count_only ? 0 : (SIZE_T)req->offset;
+            take = req->count_only ? 1 : (SIZE_T)req->limit;
+        }
+    }
+    (void)Everything3_SetSearchViewportOffset(state, wanted_offset);
+    (void)Everything3_SetSearchViewportCount(state, take);
+    if (Everything3_GetSearchViewportOffset(state) != wanted_offset ||
+        Everything3_GetSearchViewportCount(state) != take) {
+        fail(err, "EVERYTHING_IPC_ERROR", "viewport readback mismatch", 7);
+        goto done;
+    }
+
+    for (;;) {
+        DWORD code;
+        results = Everything3_Search(g_client, state);
+        if (results) break;
+        code = Everything3_GetLastError();
+        if (code == EVERYTHING3_ERROR_DISCONNECTED && !retried) {
+            retried = true;
+            drop_client();
+            if (!ensure_client(instance, err)) goto done;
+            continue;
+        }
+        if (code == EVERYTHING3_ERROR_DISCONNECTED) drop_client();
+        api_fail(err, code);
+        goto done;
+    }
+
+    total = Everything3_GetResultListCount(results);
+    viewport = Everything3_GetResultListViewportCount(results);
+    if (viewport > take || (uint64_t)viewport > (uint64_t)total) {
+        fail(err, "EVERYTHING_IPC_ERROR", "invalid result viewport", 7);
+        goto done;
+    }
+    if (name_year_filter) {
+        if ((uint64_t)total > (uint64_t)req->scan_limit) {
+            fail(err, "SCAN_LIMIT_EXCEEDED",
+                 "candidate count exceeds scan_limit", 3);
+            goto done;
+        }
+        if (viewport != total) {
+            fail(err, "EVERYTHING_IPC_ERROR", "incomplete result viewport", 7);
+            goto done;
+        }
+    } else if (req->aggregate) {
+        SIZE_T expected = total < take ? total : take;
+        if (viewport != expected) {
+            fail(err, "EVERYTHING_IPC_ERROR", "incomplete result viewport", 7);
+            goto done;
+        }
+    }
+    if (req->aggregate) {
+        if (!aggregate_results(req, results, doc, err)) goto done;
+        root = yyjson_mut_doc_get_root(doc);
+        if (!root) {
+            fail(err, "OUT_OF_MEMORY", "aggregation returned no document root", 7);
+            goto done;
+        }
+    } else if (name_year_filter) {
+        uint64_t matched = 0, returned = 0;
+        uint64_t window_start = req->offset;
+        uint64_t window_end = window_start + req->limit;
+
+        if (!req->count_only) {
+            items = yyjson_mut_arr(doc);
+            if (!items) {
+                fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+                goto done;
+            }
+        }
+        for (index = 0; index < viewport; ++index) {
+            size_t path_length;
+            unsigned year;
+            bool match;
+
+            if (Everything3_IsFolderResult(results, index))
+                continue;
+            if (!read_result_path(results, index, &buf, &path_length, err))
+                goto done;
+            year = derive_name_year(buf.wide, path_length);
+            match = matches_year(req, year);
+            if (!match)
+                continue;
+            if (!req->count_only &&
+                matched >= window_start && matched < window_end) {
+                if (!append_utf8_path(doc, items, &buf, path_length, err))
+                    goto done;
+                ++returned;
+            }
+            ++matched;
+        }
+        if (req->count_only) {
+            root = yyjson_mut_uint(doc, matched);
+            if (!root) {
+                fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+                goto done;
+            }
+        } else if (req->include_meta) {
+            bool more = window_start + returned < matched;
+            yyjson_mut_val *meta = yyjson_mut_obj(doc);
+            if (!meta ||
+                !yyjson_mut_obj_add_val(doc, meta, "items", items) ||
+                !yyjson_mut_obj_add_uint(doc, meta, "returned", returned) ||
+                !yyjson_mut_obj_add_uint(doc, meta, "limit", req->limit) ||
+                !yyjson_mut_obj_add_uint(doc, meta, "offset", req->offset) ||
+                !yyjson_mut_obj_add_bool(doc, meta, "has_more", more) ||
+                !(more ? yyjson_mut_obj_add_uint(doc, meta, "next_offset",
+                                                 window_start + returned)
+                       : yyjson_mut_obj_add_null(doc, meta, "next_offset"))) {
+                fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+                goto done;
+            }
+            root = meta;
+        } else {
+            root = items;
+        }
+    } else if (req->count_only) {
+        root = yyjson_mut_uint(doc, (uint64_t)total);
+        if (!root) {
+            fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+            goto done;
+        }
+    } else {
+        items = yyjson_mut_arr(doc);
+        if (!items) {
+            fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+            goto done;
+        }
+        for (index = 0; index < viewport; ++index)
+            if (!append_path(doc, items, results, index, &buf, err)) goto done;
+        if (req->include_meta) {
+            bool more = (uint64_t)req->offset + viewport < (uint64_t)total;
+            yyjson_mut_val *meta = yyjson_mut_obj(doc);
+            if (!meta ||
+                !yyjson_mut_obj_add_val(doc, meta, "items", items) ||
+                !yyjson_mut_obj_add_uint(doc, meta, "returned", (uint64_t)viewport) ||
+                !yyjson_mut_obj_add_uint(doc, meta, "limit", req->limit) ||
+                !yyjson_mut_obj_add_uint(doc, meta, "offset", req->offset) ||
+                !yyjson_mut_obj_add_bool(doc, meta, "has_more", more) ||
+                !(more ? yyjson_mut_obj_add_uint(doc, meta, "next_offset",
+                                                 (uint64_t)req->offset + viewport)
+                       : yyjson_mut_obj_add_null(doc, meta, "next_offset"))) {
+                fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+                goto done;
+            }
+            root = meta;
+        } else {
+            root = items;
+        }
+    }
+
+done:
+    free(buf.wide);
+    free(buf.utf8);
+    if (results && !Everything3_DestroyResultList(results) && root) {
+        root = NULL;
+        fail(err, "EVERYTHING_IPC_ERROR", "could not release result list", 7);
+    }
+    if (state && !Everything3_DestroySearchState(state) && root) {
+        root = NULL;
+        fail(err, "EVERYTHING_IPC_ERROR", "could not release search state", 7);
+    }
+    if (!root) return false;
+    yyjson_mut_doc_set_root(doc, root);
+    return true;
+}
