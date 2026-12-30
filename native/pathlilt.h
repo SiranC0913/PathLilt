@@ -72,7 +72,7 @@ static inline bool matches_year(const Request *r, unsigned year)
     return r->year_set_exclude ? !r->year_set[index] : r->year_set[index];
 }
 
-bool parse_request(yyjson_val *obj, Request *req, Error *err);
+bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize);
 bool run_query(const Request *req, const wchar_t *instance, yyjson_mut_doc *doc, Error *err);
 void close_client(void);
 

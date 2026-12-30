@@ -176,7 +176,20 @@ static bool make_year_set(yyjson_val *value, bool *set, bool exclude, Error *err
     }
     return true;
 }
-bool parse_request(yyjson_val *obj, Request *req, Error *err)
+static bool normalize_include_meta(uint32_t intent)
+{
+    switch (intent) {
+    case INTENT_COUNT:
+    case INTENT_SUMMARY:
+    case INTENT_GROUPS:
+    case INTENT_SIZES:
+    case INTENT_TOP:
+        return true;
+    default:
+        return false;
+    }
+}
+bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize)
 {
     uint32_t seen = 0, limit = 50, offset = 0, sort = SORT_NAME;
     uint32_t group_by = 0, top = 0, rank = RANK_LARGEST;
@@ -314,6 +327,9 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err)
             return fail(err, "year filter fields are mutually exclusive");
     }
     name_year_filter = (seen & F_YEAR_FILTERS) != 0;
+    if (normalize && (seen & F_INTENT) != 0 && (seen & F_META) != 0 &&
+        !include_meta && normalize_include_meta(intent))
+        seen &= ~F_META;
     if ((seen & F_INTENT) != 0) {
         uint32_t allowed = F_QUERY | F_INTENT | F_MAX_BYTES |
                            F_YEAR_FILTERS;

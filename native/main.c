@@ -7,7 +7,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define VERSION_TEXT "PathLilt 0.6.0-rc.5"
+#define VERSION_TEXT "PathLilt 0.6.0-rc.6"
 #define LINE_MAX_BYTES 65536
 
 static const char help_text[] =
@@ -30,7 +30,7 @@ static const char help_text[] =
     "      [--scan-limit 1..250000]\n"
     "      rank requires top; group-limit requires group-by.\n"
     "      DIMENSIONS: extension,directory,year,size_bucket,name_year (comma-separated, lowercase)\n"
-    "  pathlilt.exe [--instance NAME] --worker\n"
+    "  pathlilt.exe [--instance NAME] --worker [--normalize]\n"
     "  pathlilt.exe --help | --version\n"
     "  --name-year N          match files by year N (1900..2099) in the file name body\n"
     "  --name-year-missing    match files with no year (1900..2099) in the file name body\n"
@@ -41,6 +41,8 @@ static const char help_text[] =
     "      Year filters apply to all intents and legacy queries, are mutually exclusive, and never\n"
     "      match directories. --scan-limit N (1..250000, default 100000) is accepted for aggregate\n"
     "      and year-filtered queries.\n"
+    "  --normalize            with --worker only: ignore boolean include_meta:false for explicit\n"
+    "                         count, summary, groups, sizes, or top intent; all else stays strict\n"
     "  --max-bytes N (128..16777216) limits successful UTF-8 JSON output including the trailing LF.\n";
 
 static void set_error(Error *err, const char *code, const char *message, int exit_code) {
@@ -186,7 +188,8 @@ static bool add_wide_string(yyjson_mut_doc *doc, yyjson_mut_val *obj, const char
     free(utf8); return ok;
 }
 
-static int handle_line(HANDLE out, const char *line, size_t len, const wchar_t *instance) {
+static int handle_line(HANDLE out, const char *line, size_t len,
+                       const wchar_t *instance, bool normalize) {
     Error err;
     if (memchr(line, 0, len)) {
         invalid_argument(&err, "worker line contains a NUL byte");
@@ -201,7 +204,7 @@ static int handle_line(HANDLE out, const char *line, size_t len, const wchar_t *
         return emit_error(out, &err) ? 0 : 7;
     }
     Request req;
-    if (!parse_request(yyjson_doc_get_root(input), &req, &err)) {
+    if (!parse_request(yyjson_doc_get_root(input), &req, &err, normalize)) {
         yyjson_doc_free(input); return emit_error(out, &err) ? 0 : 7;
     }
     yyjson_doc_free(input);
@@ -221,7 +224,7 @@ static int handle_line(HANDLE out, const char *line, size_t len, const wchar_t *
     yyjson_mut_doc_free(doc); return status;
 }
 
-static int run_worker(HANDLE out, HANDLE in, const wchar_t *instance) {
+static int run_worker(HANDLE out, HANDLE in, const wchar_t *instance, bool normalize) {
     char line[LINE_MAX_BYTES], chunk[8192];
     size_t len = 0;
     bool overflow = false;
@@ -241,7 +244,7 @@ static int run_worker(HANDLE out, HANDLE in, const wchar_t *instance) {
                 if (overflow) {
                     Error err; invalid_argument(&err, "worker line exceeds 65536 bytes");
                     status = emit_error(out, &err) ? 0 : 7;
-                } else status = handle_line(out, line, len, instance);
+                } else status = handle_line(out, line, len, instance, normalize);
                 len = 0; overflow = false;
                 if (status) return status;
             } else if (!overflow) {
@@ -254,7 +257,7 @@ static int run_worker(HANDLE out, HANDLE in, const wchar_t *instance) {
         Error err; invalid_argument(&err, "worker line exceeds 65536 bytes");
         return emit_error(out, &err) ? 0 : 7;
     }
-    return len ? handle_line(out, line, len, instance) : 0;
+    return len ? handle_line(out, line, len, instance, normalize) : 0;
 }
 
 enum { C_INSTANCE = 1, C_QUERY = 2, C_SORT = 4, C_DESC = 8, C_LIMIT = 16,
@@ -262,7 +265,7 @@ enum { C_INSTANCE = 1, C_QUERY = 2, C_SORT = 4, C_DESC = 8, C_LIMIT = 16,
        C_GROUP_BY = 1024, C_RANK = 2048, C_TOP = 4096, C_GROUP_LIMIT = 8192,
        C_SCAN_LIMIT = 16384, C_INTENT = 32768, C_MAX_BYTES = 65536,
        C_NAME_YEAR = 131072, C_NAME_YEAR_MISSING = 262144,
-       C_NAME_YEAR_IN = 524288, C_NAME_YEAR_NOT_IN = 1048576 };
+       C_NAME_YEAR_IN = 524288, C_NAME_YEAR_NOT_IN = 1048576, C_NORMALIZE = 2097152 };
 
 int wmain(int argc, wchar_t **argv) {
     _setmode(_fileno(stdin), _O_BINARY);
@@ -290,6 +293,7 @@ int wmain(int argc, wchar_t **argv) {
         else if (!wcscmp(a, L"--include-meta")) bit = C_META;
         else if (!wcscmp(a, L"--count-only")) bit = C_COUNT;
         else if (!wcscmp(a, L"--worker")) bit = C_WORKER;
+        else if (!wcscmp(a, L"--normalize")) bit = C_NORMALIZE;
         else if (!wcscmp(a, L"--aggregate")) bit = C_AGGREGATE;
         else if (!wcscmp(a, L"--group-by")) bit = C_GROUP_BY;
         else if (!wcscmp(a, L"--rank")) bit = C_RANK;
@@ -330,9 +334,13 @@ int wmain(int argc, wchar_t **argv) {
             else if (!parse_u64(argv[i], &max_bytes)) return bad_cli(out, "invalid max bytes");
         }
     }
+    if ((seen & C_NORMALIZE) && !(seen & C_WORKER))
+        return bad_cli(out, "--normalize requires --worker");
     if (seen & C_WORKER) {
-        if (seen & ~(C_WORKER | C_INSTANCE)) return bad_cli(out, "--worker only accepts --instance");
-        int status = run_worker(out, GetStdHandle(STD_INPUT_HANDLE), instance);
+        if (seen & ~(C_WORKER | C_INSTANCE | C_NORMALIZE))
+            return bad_cli(out, "--worker only accepts --instance and --normalize");
+        int status = run_worker(out, GetStdHandle(STD_INPUT_HANDLE), instance,
+                                (seen & C_NORMALIZE) != 0);
         close_client(); return status;
     }
     if (!(seen & C_QUERY)) return bad_cli(out, "--query is required");
@@ -389,7 +397,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     Request req;
     Error err;
-    bool parsed = parse_request(yyjson_doc_get_root(immutable), &req, &err);
+    bool parsed = parse_request(yyjson_doc_get_root(immutable), &req, &err, false);
     yyjson_doc_free(immutable);
     if (!parsed) return report_error(out, &err);
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
