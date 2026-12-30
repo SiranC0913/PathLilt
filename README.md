@@ -1,8 +1,8 @@
-# PathLilt 0.6.0-rc.6（发布候选版）
+# PathLilt 0.6.0-rc.7（发布候选版）
 
 PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 命名管道只读查询本机正在运行的 Everything 当前索引。程序不使用 `ES.exe`。
 
-本版为 Windows x64 与 Everything 1.5 的发布候选版。智能体可以启用 `--worker --normalize` 处理部分多余的默认参数。默认校验、CLI 和请求 Schema 与 RC5 一致。
+本版为 Windows x64 与 Everything 1.5 的发布候选版。Worker 新增 `--guided` 启动选项，用于区分整体排名与分组排名，并支持一次提交多条 `summary` 查询。默认 Worker、CLI、请求 Schema 和 RC6 的 `--normalize` 行为保持不变。
 
 ## 快速试用
 
@@ -15,14 +15,14 @@ PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 �
 
 第二条命令只返回索引中 PDF 的数量。将完整的 `pathlilt` 子目录复制到智能体的技能目录即可安装。已有同名目录时请先备份。
 
-[Skill](pathlilt/SKILL.md) 负责把自然语言转换为查询。比如“练习资料”可以用“练习”作主题词，要求包含“练习资料”四个连续字时则保留原词。CLI 直接接收 Everything 表达式。使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求。该 Schema 本版未变，仍拒绝 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta`，预检时应继续省略该字段；最终以原生校验为准。
+[Skill](pathlilt/SKILL.md) 负责把自然语言转换为查询。比如“练习资料”可以用“练习”作主题词，要求包含“练习资料”四个连续字时则保留原词。CLI 直接接收 Everything 表达式。使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求。该 Schema 本版未变，仍拒绝 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta`，也不包含 `--guided` 专用的 `top_each` 与数组 `query`；预检时应继续按默认严格请求书写，最终以原生校验为准。
 
 ## 协议速览
 
 - 旧查询使用 `--query TEXT`，可按 `name`、`path`、`size`、`extension`、`modified`、`created` 排序，支持 `--descending`、`--limit 1..50000`、`--offset`、`--include-meta`、`--count-only`。
 - 完整聚合使用无值的 `--aggregate`。`--group-by` 可从 `extension`、`directory`、`year`、`size_bucket`、`name_year` 组合。`--scan-limit` 默认 `100000`，范围 `1..250000`。
 - 精简 intent 包括 `count`、`paths`、`latest`、`largest`、`summary`、`groups`、`sizes`、`top`。出现 `--intent` 后不得混入未列出的旧参数、显式 `aggregate`、`count_only`、`sort` 或 `descending`。
-- JSONL Worker 使用 `--worker` 启动。标准输入每行一个 UTF-8 JSON 请求，单行上限 65536 字节，标准输出逐行返回结果或该行错误。公开请求结构参考位于 `pathlilt/references/request.schema.json`，打包 Skill 后位于 `references/request.schema.json`。实际可接受字段、组合及错误行为以 `--worker` 的运行时校验为准；需要兼容显式 `include_meta:false` 时可使用下一节的 `--worker --normalize`。
+- JSONL Worker 使用 `--worker` 启动，可选 `--instance NAME`、`--normalize` 与 `--guided`。标准输入每行一个 UTF-8 JSON 请求，单行上限 65536 字节，标准输出逐行返回结果或该行错误。公开请求结构参考位于 `pathlilt/references/request.schema.json`，打包 Skill 后位于 `references/request.schema.json`。实际可接受字段、组合及错误行为以对应启动模式的运行时校验为准；需要兼容显式 `include_meta:false` 时使用 `--normalize`，需要引导式排名或数组 `summary` 时使用 `--guided`。
 - 输出上限由 CLI 的 `--max-bytes N` 或 Worker 的 `max_bytes` 设置，范围 `128..16777216`。成功结果超过上限时返回 `OUTPUT_LIMIT` 和退出码 `3`，不返回部分数据。
 
 ### Worker 归一化
@@ -33,6 +33,23 @@ PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 �
 
 ```powershell
 '{"query":"file: ext:log","intent":"summary","include_meta":false}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --normalize
+```
+
+### Worker 引导模式
+
+`--guided` 只能与 `--worker` 一起使用，可与 `--instance NAME`、`--normalize` 同用，不能用于普通 `--query` CLI，也不是 JSONL 请求字段。省略 `--guided` 时，默认 Worker 的字段和返回值完全不变。
+
+- 引导 Worker 中，`intent=top` 只表示整体排名，出现 `group_by` 时拒绝；缺少 `group_by` 时 `group_limit` 也按原规则拒绝。
+- 各组分别排名使用 `intent=top_each`，必须提供 `group_by`。`top` 必填，`rank`、`group_limit`、`scan_limit` 的取值规则沿用 `top`，返回分组 `top` 的精简行结构；与 `--normalize` 同用时，布尔 `include_meta:false` 按 `top` 的规则忽略。默认 Worker 不识别 `top_each`。
+- 引导 Worker 中，显式 `intent=summary` 的 `query` 可改为包含 2..8 个字符串的数组。`scan_limit`、`max_bytes` 与年份筛选字段对该行所有查询共用，仍须满足原有类型、范围与互斥规则。
+- 数组 `summary` 返回一个 JSON 数组，元素顺序与 `query` 一致，每项使用普通 `summary` 的精简对象结构。同一行中相同的查询字符串只读取一次，并在对应位置复用同一结果。
+- `max_bytes` 约束整条成功 JSON 与末尾 LF，不按单项计算。任一查询失败时，该行只返回一个错误对象，不返回部分 `summary`，Worker 继续处理后续行。
+- 去重只限同一行，不跨行缓存；结果也不是快照。每个唯一查询读取请求处理时的当前索引状态，不保证同一次数组请求中的各项来自同一冻结时点。
+
+```powershell
+'{"query":"file: ext:log","intent":"top","top":3}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --guided
+'{"query":"file: ext:log","intent":"top_each","top":2,"group_by":"extension"}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --guided
+'{"query":["file: ext:log","file: ext:pdf"],"intent":"summary"}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --guided
 ```
 
 ### 年份筛选
@@ -85,7 +102,7 @@ pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
 
 PathLilt 无需系统级安装，也无需修改全局 `PATH`。以下步骤以当前分支从源码构建并打包得到的 `outputs\pathlilt` 为例。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
 
-将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.6.0-rc.6`：
+将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.6.0-rc.7`：
 
 ```powershell
 $pl = '<pathlilt.exe 实际路径>'
@@ -95,6 +112,8 @@ $pl = '<pathlilt.exe 实际路径>'
 & $pl --query 'file: ext:log' --name-year-not-in '2024,2026' --intent paths --limit 20 --max-bytes 8192 | ConvertFrom-Json
 & $pl --query 'file: ext:log' --aggregate --top 5 | ConvertFrom-Json
 '{"query":"file: ext:log","intent":"summary","include_meta":false}' | & $pl --worker --normalize
+'{"query":"file: ext:log","intent":"top_each","top":2,"group_by":"extension"}' | & $pl --worker --guided
+'{"query":["file: ext:log","file: ext:pdf"],"intent":"summary"}' | & $pl --worker --guided
 ```
 
 ## 冒烟测试
@@ -105,18 +124,18 @@ $pl = '<pathlilt.exe 实际路径>'
 pwsh -NoProfile -File ./smoke-test.ps1
 ```
 
-脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.6.0-rc.6` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝，以及 `--worker --normalize` 对目标意图的 `include_meta:false` 放行。离线部分使用无效实例，确认归一化请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，其他非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
+脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.6.0-rc.7` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
 
 ```powershell
 pwsh -NoProfile -File ./smoke-test.ps1 -Live
 ```
 
-`-Live` 会在本机临时目录创建并清理合成文件和年份样本，再查询 Everything 当前索引，覆盖年份筛选、目录排除、候选上限和失败关闭，并核对 `--worker --normalize` 对 `count`、`summary`、`groups`、`sizes`、`top` 的返回结果与严格模式等价请求是否一致。未确认可以查询真实索引时不要使用 `-Live`。
+`-Live` 会在本机临时目录创建并清理合成文件和年份样本，再查询 Everything 当前索引，覆盖年份筛选、目录排除、候选上限和失败关闭，并核对 `--worker --normalize` 对 `count`、`summary`、`groups`、`sizes`、`top` 的返回结果与严格模式等价请求是否一致。它还会核对引导 Worker 的整体 `top`、分组 `top_each`、有序数组 `summary` 及重复查询去重结果与默认 Worker 的等价基线。未确认可以查询真实索引时不要使用 `-Live`。
 
 ## 限制
 
 - 运行环境仅限 Windows x64 与正在运行、已建立索引的 Everything 1.5。已验证基线为 Windows x64 与 Everything `1.5.0.1424b`，其他系统、架构或 Everything 版本未验证，也不支持 Everything 1.4、离线索引或未运行的实例。
-- 只读取本机 Everything 当前索引的命中项及其元数据，不递归遍历磁盘，不搜索文件内容，不提供快照、离线索引或独立解析 Everything 索引文件的能力。
+- 只读取本机 Everything 当前索引的命中项及其元数据，不递归遍历磁盘，不搜索文件内容，不提供快照、离线索引或独立解析 Everything 索引文件的能力。Worker 的请求去重只在单行内生效，不跨行缓存，也不冻结索引状态。
 - 未被 Everything 索引、被其排除规则过滤、位于离线卷或索引尚未更新的内容不在结果中。返回路径和元数据以 Everything 为准。
 - 年份筛选仍需先取得完整候选，候选数量受 `scan_limit` 限制，超过上限会失败。筛选先于分页、计数、聚合和排名，也不支持用范围简写或通配符代替集合枚举。输出上限或候选上限错误都不等于空结果。
 - 单页 `limit` 最大 `50000`，`scan_limit` 最大 `250000`，JSONL 单行上限为 `65536` 字节，`max_bytes` 范围为 `128..16777216`。这些上限不会自动扩展现有索引或产生分页。

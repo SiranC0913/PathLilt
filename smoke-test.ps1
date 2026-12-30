@@ -210,6 +210,23 @@ function Read-Count {
     [int]$value
 }
 
+function Assert-SummaryEquivalent {
+    param(
+        [Parameter(Mandatory)]$Expected,
+        [Parameter(Mandatory)]$Actual,
+        [string]$Context
+    )
+
+    $expectedNames = @($Expected.PSObject.Properties.Name | Sort-Object)
+    $actualNames = @($Actual.PSObject.Properties.Name | Sort-Object)
+    Assert-True (($expectedNames -join ',') -ceq ($actualNames -join ',')) "${Context}: summary fields differ."
+    foreach ($name in $expectedNames) {
+        $expectedValue = ConvertTo-Json -InputObject $Expected.PSObject.Properties[$name].Value -Compress -Depth 8
+        $actualValue = ConvertTo-Json -InputObject $Actual.PSObject.Properties[$name].Value -Compress -Depth 8
+        Assert-True ($actualValue -ceq $expectedValue) "${Context}: summary field '$name' differs."
+    }
+}
+
 function Remove-SmokeSample {
     param(
         [System.Collections.Generic.List[string]]$Files,
@@ -248,12 +265,12 @@ function Remove-SmokeSample {
 $versionRun = Invoke-Native -Arguments @('--version')
 Assert-True ($versionRun.ExitCode -eq 0) "Version check exited with $($versionRun.ExitCode): $($versionRun.Stdout)"
 Assert-True ($versionRun.Stderr.Length -eq 0) "Version check wrote stderr: $($versionRun.Stderr)"
-Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.6.0-rc.6') "Unexpected version: $($versionRun.Stdout.Trim())"
+Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.6.0-rc.7') "Unexpected version: $($versionRun.Stdout.Trim())"
 
 $helpRun = Invoke-Native -Arguments @('--help')
 Assert-True ($helpRun.ExitCode -eq 0) "Help check exited with $($helpRun.ExitCode)."
 Assert-True ($helpRun.Stderr.Length -eq 0) "Help check wrote stderr: $($helpRun.Stderr)"
-foreach ($token in @('PathLilt 0.6.0-rc.6', 'Usage:', '--query', '--worker', '--normalize', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
+foreach ($token in @('PathLilt 0.6.0-rc.7', 'Usage:', '--query', '--worker', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
     Assert-True ($helpRun.Stdout.Contains($token)) "Help output is missing: $token"
 }
 
@@ -268,6 +285,9 @@ $invalidCli = @(
     [pscustomobject]@{ Name = 'worker with query'; Args = [string[]]@('--worker', '--query', 'x') }
     [pscustomobject]@{ Name = 'normalize without worker'; Args = [string[]]@('--query', 'x', '--normalize') }
     [pscustomobject]@{ Name = 'normalize with query'; Args = [string[]]@('--worker', '--normalize', '--query', 'x') }
+    [pscustomobject]@{ Name = 'guided without worker'; Args = [string[]]@('--query', 'x', '--guided') }
+    [pscustomobject]@{ Name = 'guided with query'; Args = [string[]]@('--worker', '--guided', '--query', 'x') }
+    [pscustomobject]@{ Name = 'duplicate guided'; Args = [string[]]@('--worker', '--guided', '--guided') }
     [pscustomobject]@{ Name = 'year below range'; Args = [string[]]@('--query', 'x', '--name-year', '1899') }
     [pscustomobject]@{ Name = 'year above range'; Args = [string[]]@('--query', 'x', '--name-year', '2100') }
     [pscustomobject]@{ Name = 'invalid year'; Args = [string[]]@('--query', 'x', '--name-year', '2024x') }
@@ -354,6 +374,8 @@ try {
         [pscustomobject]@{ Name = 'strict groups include_meta false'; Line = '{"query":"x","intent":"groups","group_by":"extension","include_meta":false}' }
         [pscustomobject]@{ Name = 'strict sizes include_meta false'; Line = '{"query":"x","intent":"sizes","group_by":"extension","include_meta":false}' }
         [pscustomobject]@{ Name = 'strict top include_meta false'; Line = '{"query":"x","intent":"top","top":1,"include_meta":false}' }
+        [pscustomobject]@{ Name = 'default rejects top_each'; Line = '{"query":"x","intent":"top_each","top":1,"group_by":"extension"}' }
+        [pscustomobject]@{ Name = 'default rejects summary query array'; Line = '{"query":["x","y"],"intent":"summary"}' }
     )
     foreach ($case in $invalidWorkerRequests) {
         $response = Send-WorkerLine -Worker $offlineWorker -Line $case.Line
@@ -371,6 +393,9 @@ try {
 
     $response = Send-WorkerLine -Worker $offlineWorker -Line '{"query":"offline-smoke-missing","intent":"summary","name_year_not_in":[2024,2026],"scan_limit":1000}'
     Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context 'worker valid name_year_not_in request'
+
+    $response = Send-WorkerLine -Worker $offlineWorker -Line '{"query":"offline-smoke-missing","intent":"top","top":1,"group_by":"extension"}'
+    Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context 'default worker keeps grouped top'
 
     $response = Send-WorkerLine -Worker $offlineWorker -Line $missingRequest
     Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context 'worker recovery'
@@ -419,6 +444,94 @@ try {
 }
 Assert-True ($normalizedOfflineCloseIssues.Count -eq 0) ($normalizedOfflineCloseIssues -join ' ')
 
+$guidedOfflineWorker = Start-Worker -Arguments ([string[]]@('--instance', $missingInstance, '--worker', '--guided'))
+$guidedOfflineCloseIssues = @()
+try {
+    $guidedValidOfflineRequests = @(
+        [pscustomobject]@{ Name = 'string summary'; Line = '{"query":"offline-smoke-missing","intent":"summary"}' }
+        [pscustomobject]@{ Name = 'global top'; Line = '{"query":"offline-smoke-missing","intent":"top","top":2}' }
+        [pscustomobject]@{ Name = 'global top with rank and scan_limit'; Line = '{"query":"offline-smoke-missing","intent":"top","top":2,"rank":"latest","scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'grouped top_each'; Line = '{"query":"offline-smoke-missing","intent":"top_each","top":2,"group_by":"extension"}' }
+        [pscustomobject]@{ Name = 'grouped top_each with options'; Line = '{"query":"offline-smoke-missing","intent":"top_each","top":2,"rank":"smallest","group_by":"directory,name_year","group_limit":10,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'two-query summary'; Line = '{"query":["offline-smoke-missing","offline-smoke-other"],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'eight-query summary'; Line = '{"query":["offline-smoke-1","offline-smoke-2","offline-smoke-3","offline-smoke-4","offline-smoke-5","offline-smoke-6","offline-smoke-7","offline-smoke-8"],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'duplicate summary query'; Line = '{"query":["offline-smoke-missing","offline-smoke-missing"],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'summary array shared filters'; Line = '{"query":["offline-smoke-missing","offline-smoke-other"],"intent":"summary","name_year":2024,"scan_limit":1000,"max_bytes":4096}' }
+    )
+    foreach ($case in $guidedValidOfflineRequests) {
+        $response = Send-WorkerLine -Worker $guidedOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context "guided worker $($case.Name)"
+    }
+
+    $guidedInvalidRequests = @(
+        [pscustomobject]@{ Name = 'top forbids group_by'; Line = '{"query":"x","intent":"top","top":1,"group_by":"extension"}' }
+        [pscustomobject]@{ Name = 'top forbids grouped group_limit'; Line = '{"query":"x","intent":"top","top":1,"group_by":"extension","group_limit":1}' }
+        [pscustomobject]@{ Name = 'top forbids limit'; Line = '{"query":"x","intent":"top","top":1,"limit":1}' }
+        [pscustomobject]@{ Name = 'top with group_limit only'; Line = '{"query":"x","intent":"top","top":1,"group_limit":1}' }
+        [pscustomobject]@{ Name = 'top_each requires group_by'; Line = '{"query":"x","intent":"top_each","top":1}' }
+        [pscustomobject]@{ Name = 'top_each requires top'; Line = '{"query":"x","intent":"top_each","group_by":"extension"}' }
+        [pscustomobject]@{ Name = 'top_each forbids limit'; Line = '{"query":"x","intent":"top_each","top":1,"group_by":"extension","limit":1}' }
+        [pscustomobject]@{ Name = 'top_each group_limit needs group_by'; Line = '{"query":"x","intent":"top_each","top":1,"group_limit":1}' }
+        [pscustomobject]@{ Name = 'top_each invalid group_by'; Line = '{"query":"x","intent":"top_each","top":1,"group_by":"extension,extension"}' }
+        [pscustomobject]@{ Name = 'top_each strict include_meta false'; Line = '{"query":"x","intent":"top_each","top":1,"group_by":"extension","include_meta":false}' }
+        [pscustomobject]@{ Name = 'summary empty query array'; Line = '{"query":[],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'summary one-query array'; Line = '{"query":["x"],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'summary nine-query array'; Line = '{"query":["a","b","c","d","e","f","g","h","i"],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'summary query array non-string'; Line = '{"query":["x",1],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'summary query array null'; Line = '{"query":["x",null],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'summary query array blank entry'; Line = '{"query":["x","   "],"intent":"summary"}' }
+        [pscustomobject]@{ Name = 'summary query array invalid max_bytes'; Line = '{"query":["x","y"],"intent":"summary","max_bytes":127}' }
+        [pscustomobject]@{ Name = 'summary query array forbidden field'; Line = '{"query":["x","y"],"intent":"summary","limit":1}' }
+        [pscustomobject]@{ Name = 'guided is not a request field'; Line = '{"query":"x","intent":"top","top":1,"guided":true}' }
+        [pscustomobject]@{ Name = 'count query array'; Line = '{"query":["x","y"],"intent":"count"}' }
+        [pscustomobject]@{ Name = 'top query array'; Line = '{"query":["x","y"],"intent":"top","top":1}' }
+        [pscustomobject]@{ Name = 'top_each query array'; Line = '{"query":["x","y"],"intent":"top_each","top":1,"group_by":"extension"}' }
+    )
+    foreach ($case in $guidedInvalidRequests) {
+        $response = Send-WorkerLine -Worker $guidedOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "guided worker $($case.Name)"
+    }
+
+    $response = Send-WorkerLine -Worker $guidedOfflineWorker -Line '{"query":"offline-smoke-missing","intent":"top_each","top":1,"group_by":"extension"}'
+    Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context 'guided worker recovery'
+} finally {
+    $guidedOfflineCloseIssues = @(Complete-Worker -Worker $guidedOfflineWorker)
+}
+Assert-True ($guidedOfflineCloseIssues.Count -eq 0) ($guidedOfflineCloseIssues -join ' ')
+
+$guidedNormalizedOfflineWorker = Start-Worker -Arguments ([string[]]@('--instance', $missingInstance, '--guided', '--worker', '--normalize'))
+$guidedNormalizedOfflineCloseIssues = @()
+try {
+    $guidedNormalizedValidRequests = @(
+        [pscustomobject]@{ Name = 'guided top include_meta false'; Line = '{"query":"offline-smoke-missing","intent":"top","top":1,"include_meta":false}' }
+        [pscustomobject]@{ Name = 'guided top_each include_meta false'; Line = '{"query":"offline-smoke-missing","intent":"top_each","top":1,"group_by":"extension","include_meta":false}' }
+        [pscustomobject]@{ Name = 'guided top_each'; Line = '{"query":"offline-smoke-missing","intent":"top_each","top":1,"group_by":"extension"}' }
+        [pscustomobject]@{ Name = 'guided summary array include_meta false'; Line = '{"query":["offline-smoke-missing","offline-smoke-other"],"intent":"summary","include_meta":false}' }
+    )
+    foreach ($case in $guidedNormalizedValidRequests) {
+        $response = Send-WorkerLine -Worker $guidedNormalizedOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context "guided normalized worker $($case.Name)"
+    }
+
+    $guidedNormalizedInvalidRequests = @(
+        [pscustomobject]@{ Name = 'guided top still forbids group_by'; Line = '{"query":"x","intent":"top","top":1,"group_by":"extension","include_meta":false}' }
+        [pscustomobject]@{ Name = 'top_each still requires group_by'; Line = '{"query":"x","intent":"top_each","top":1,"include_meta":false}' }
+        [pscustomobject]@{ Name = 'summary still requires 2 queries'; Line = '{"query":["x"],"intent":"summary","include_meta":false}' }
+        [pscustomobject]@{ Name = 'guided top include_meta true'; Line = '{"query":"x","intent":"top","top":1,"include_meta":true}' }
+        [pscustomobject]@{ Name = 'legacy aggregate include_meta false'; Line = '{"query":"x","aggregate":true,"include_meta":false}' }
+    )
+    foreach ($case in $guidedNormalizedInvalidRequests) {
+        $response = Send-WorkerLine -Worker $guidedNormalizedOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "guided normalized worker $($case.Name)"
+    }
+
+    $response = Send-WorkerLine -Worker $guidedNormalizedOfflineWorker -Line '{"query":"offline-smoke-missing","intent":"summary","include_meta":false}'
+    Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context 'guided normalized worker recovery'
+} finally {
+    $guidedNormalizedOfflineCloseIssues = @(Complete-Worker -Worker $guidedNormalizedOfflineWorker)
+}
+Assert-True ($guidedNormalizedOfflineCloseIssues.Count -eq 0) ($guidedNormalizedOfflineCloseIssues -join ' ')
+
 if ($Live) {
     $id = [guid]::NewGuid().ToString('N')
     $letters = -join ($id.ToCharArray() | ForEach-Object {
@@ -440,6 +553,8 @@ if ($Live) {
     $createdFiles = [System.Collections.Generic.List[string]]::new()
     $liveWorker = $null
     $normalizedLiveWorker = $null
+    $guidedLiveWorker = $null
+    $guidedNormalizedLiveWorker = $null
     $liveFailure = $null
     $cleanupIssues = [System.Collections.Generic.List[string]]::new()
 
@@ -477,6 +592,8 @@ if ($Live) {
 
         $liveWorker = Start-Worker -Arguments ([string[]]@('--worker'))
         $normalizedLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--normalize'))
+        $guidedLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--guided'))
+        $guidedNormalizedLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--normalize', '--guided'))
         $scope = 'file: "' + $sampleDir + '\" '
         $baseQuery = $scope + $marker
         $countLine = ConvertTo-Json -InputObject @{ query = $baseQuery; intent = 'count' } -Compress
@@ -561,6 +678,86 @@ if ($Live) {
             Start-Sleep -Milliseconds 250
         }
         Assert-True ($yearLegacyCount -eq 4) "Timed out waiting for 3 year files and 1 year directory; last count was $yearLegacyCount."
+
+        $strictGlobalTopLine = '{"query":' + $encodedBaseQuery + ',"intent":"top","top":2}'
+        $strictGlobalTopResponse = Send-WorkerLine -Worker $liveWorker -Line $strictGlobalTopLine
+        $strictGlobalTopDoc = Read-Json -Text $strictGlobalTopResponse -Context 'live strict global top'
+        Assert-True ($null -eq $strictGlobalTopDoc.PSObject.Properties['error']) "Live strict global top returned an error: $strictGlobalTopResponse"
+        $guidedGlobalTopResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $strictGlobalTopLine
+        Assert-True ($guidedGlobalTopResponse -ceq $strictGlobalTopResponse) "Guided global top differed from strict top: expected $strictGlobalTopResponse, got $guidedGlobalTopResponse"
+
+        $normalizedGuidedTopLine = '{"query":' + $encodedBaseQuery + ',"intent":"top","top":2,"include_meta":false}'
+        $normalizedGuidedTopResponse = Send-WorkerLine -Worker $guidedNormalizedLiveWorker -Line $normalizedGuidedTopLine
+        Assert-True ($normalizedGuidedTopResponse -ceq $strictGlobalTopResponse) "Normalized guided top differed from strict top: expected $strictGlobalTopResponse, got $normalizedGuidedTopResponse"
+
+        $strictGroupedTopLine = '{"query":' + $encodedBaseQuery + ',"intent":"top","top":2,"group_by":"extension"}'
+        $strictGroupedTopResponse = Send-WorkerLine -Worker $liveWorker -Line $strictGroupedTopLine
+        $strictGroupedTopDoc = Read-Json -Text $strictGroupedTopResponse -Context 'live strict grouped top'
+        Assert-True ($null -eq $strictGroupedTopDoc.PSObject.Properties['error']) "Live strict grouped top returned an error: $strictGroupedTopResponse"
+        $guidedTopEachLine = '{"query":' + $encodedBaseQuery + ',"intent":"top_each","top":2,"group_by":"extension"}'
+        $guidedTopEachResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $guidedTopEachLine
+        Assert-True ($guidedTopEachResponse -ceq $strictGroupedTopResponse) "Guided top_each differed from strict grouped top: expected $strictGroupedTopResponse, got $guidedTopEachResponse"
+
+        $summaryQueries = @($baseQuery, ($scope + "$marker 月报"), ($scope + '星澜校验'))
+        $summaryBaselines = @()
+        foreach ($summaryQuery in $summaryQueries) {
+            $summaryLine = ConvertTo-Json -InputObject @{ query = $summaryQuery; intent = 'summary' } -Compress
+            $summaryResponse = Send-WorkerLine -Worker $liveWorker -Line $summaryLine
+            $summaryDoc = Read-Json -Text $summaryResponse -Context 'live strict summary baseline'
+            Assert-True ($null -eq $summaryDoc.PSObject.Properties['error']) "Live strict summary baseline returned an error: $summaryResponse"
+            $summaryBaselines += [pscustomobject]@{ Response = $summaryResponse; Doc = $summaryDoc }
+        }
+
+        $orderedSummaryQueries = @($summaryQueries[0], $summaryQueries[1], $summaryQueries[0])
+        $orderedSummaryLine = ConvertTo-Json -InputObject @{ query = $orderedSummaryQueries; intent = 'summary' } -Compress
+        $orderedSummaryResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $orderedSummaryLine
+        $orderedSummaryItems = @(Read-Json -Text $orderedSummaryResponse -Context 'live guided ordered summary array')
+        Assert-True ($orderedSummaryItems.Count -eq 3) "Guided summary array expected 3 items, got $($orderedSummaryItems.Count)."
+        Assert-SummaryEquivalent -Expected $summaryBaselines[0].Doc -Actual $orderedSummaryItems[0] -Context 'guided summary array item 0'
+        Assert-SummaryEquivalent -Expected $summaryBaselines[1].Doc -Actual $orderedSummaryItems[1] -Context 'guided summary array item 1'
+        Assert-SummaryEquivalent -Expected $summaryBaselines[0].Doc -Actual $orderedSummaryItems[2] -Context 'guided summary array duplicate item'
+
+        $twoSummaryQueries = @($summaryQueries[0], $summaryQueries[1])
+        $guidedTwoSummaryLine = ConvertTo-Json -InputObject @{ query = $twoSummaryQueries; intent = 'summary' } -Compress
+        $guidedTwoSummaryResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $guidedTwoSummaryLine
+        $guidedTwoSummaryItems = @(Read-Json -Text $guidedTwoSummaryResponse -Context 'live guided two-query summary baseline')
+        Assert-True ($guidedTwoSummaryItems.Count -eq 2) "Guided two-query summary expected 2 items, got $($guidedTwoSummaryItems.Count)."
+        $normalizedGuidedSummaryLine = ConvertTo-Json -InputObject @{ query = $twoSummaryQueries; intent = 'summary'; include_meta = $false } -Compress
+        $normalizedGuidedSummaryResponse = Send-WorkerLine -Worker $guidedNormalizedLiveWorker -Line $normalizedGuidedSummaryLine
+        Assert-True ($normalizedGuidedSummaryResponse -ceq $guidedTwoSummaryResponse) "Normalized guided summary array differed from guided summary: expected $guidedTwoSummaryResponse, got $normalizedGuidedSummaryResponse"
+
+        $singleSummaryResponse = $summaryBaselines[0].Response
+        $singleSummaryBytes = $script:Utf8.GetByteCount($singleSummaryResponse)
+        $rowBudget = [int][Math]::Max(128, $singleSummaryBytes + 16)
+        $guidedSingleBudgetLine = '{"query":' + $encodedBaseQuery + ',"intent":"summary","max_bytes":' + $rowBudget + '}'
+        $guidedSingleBudgetResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $guidedSingleBudgetLine
+        Assert-True ($guidedSingleBudgetResponse -ceq $singleSummaryResponse) "Guided single summary with row budget differed: expected $singleSummaryResponse, got $guidedSingleBudgetResponse"
+        $eightSummaryQueries = @(
+            $baseQuery, $baseQuery, $baseQuery, $baseQuery,
+            $baseQuery, $baseQuery, $baseQuery, $baseQuery
+        )
+        $eightSummaryLine = ConvertTo-Json -InputObject @{ query = $eightSummaryQueries; intent = 'summary' } -Compress
+        $eightSummaryResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $eightSummaryLine
+        $eightSummaryItems = @(Read-Json -Text $eightSummaryResponse -Context 'live guided eight-query summary baseline')
+        Assert-True ($eightSummaryItems.Count -eq 8) "Guided eight-query summary expected 8 items, got $($eightSummaryItems.Count)."
+        $eightSummaryBytes = $script:Utf8.GetByteCount($eightSummaryResponse)
+        Assert-True ($rowBudget -lt $eightSummaryBytes) "Smoke budget did not separate single and whole-row summary sizes."
+        $eightLimitedLine = ConvertTo-Json -InputObject @{ query = $eightSummaryQueries; intent = 'summary'; max_bytes = $rowBudget } -Compress
+        $eightLimitedResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $eightLimitedLine
+        Assert-ApiError -Text $eightLimitedResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'guided summary whole-row max_bytes'
+
+        $soloYearFilterQuery = $scope + $yearMarker + ' 年报'
+        $soloYearSummaryLine = ConvertTo-Json -InputObject @{ query = $soloYearFilterQuery; intent = 'summary'; name_year = 2024; scan_limit = 2 } -Compress
+        $soloYearSummaryResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $soloYearSummaryLine
+        $soloYearSummaryDoc = Read-Json -Text $soloYearSummaryResponse -Context 'live guided single filtered summary'
+        Assert-True ($null -eq $soloYearSummaryDoc.PSObject.Properties['error']) "Live guided single filtered summary returned an error: $soloYearSummaryResponse"
+        $failingSummaryLine = ConvertTo-Json -InputObject @{ query = @($soloYearFilterQuery, $yearQuery); intent = 'summary'; name_year = 2024; scan_limit = 2 } -Compress
+        $failingSummaryResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $failingSummaryLine
+        Assert-ApiError -Text $failingSummaryResponse -ExpectedCode 'SCAN_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'guided summary whole-row failure'
+
+        $guidedRecoveryResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $countLine
+        $guidedRecoveredCount = Read-Count -Text $guidedRecoveryResponse -Context 'guided worker recovery after row failure'
+        Assert-True ($guidedRecoveredCount -eq 4) "Guided worker did not recover after row failure: $guidedRecoveredCount"
 
         $yearCountLine = ConvertTo-Json -InputObject @{ query = $yearQuery; intent = 'count'; name_year = 2024 } -Compress
         $response = Send-WorkerLine -Worker $liveWorker -Line $yearCountLine
@@ -697,6 +894,16 @@ if ($Live) {
     } catch {
         $liveFailure = $_
     } finally {
+        if ($null -ne $guidedNormalizedLiveWorker) {
+            foreach ($issue in @(Complete-Worker -Worker $guidedNormalizedLiveWorker)) {
+                $cleanupIssues.Add($issue)
+            }
+        }
+        if ($null -ne $guidedLiveWorker) {
+            foreach ($issue in @(Complete-Worker -Worker $guidedLiveWorker)) {
+                $cleanupIssues.Add($issue)
+            }
+        }
         if ($null -ne $normalizedLiveWorker) {
             foreach ($issue in @(Complete-Worker -Worker $normalizedLiveWorker)) {
                 $cleanupIssues.Add($issue)

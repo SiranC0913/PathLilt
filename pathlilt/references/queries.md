@@ -1,6 +1,6 @@
 # PathLilt 查询速查
 
-适用独立候选 `0.6.0-rc.6`（Windows x64）。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。默认行为、旧请求、普通查询 CLI 与规范 Schema 不变；RC6 新增的 `--worker --normalize` 只放宽下文列出的 Worker 归一化例外。未使用名称年份筛选时，原有查询、排序与输出行为不变。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
+适用独立候选 `0.6.0-rc.7`（Windows x64）。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。默认行为、旧请求、普通查询 CLI 与规范 Schema 不变；RC6 的 `--worker --normalize` 与 RC7 的 `--worker --guided` 只影响下文列明的 Worker 例外与引导规则。未使用名称年份筛选时，原有查询、排序与输出行为不变。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
 
 ## 查询与路径安全
 
@@ -36,18 +36,23 @@
 
 JSONL Worker 可用 RC6 启动选项 `--normalize`（可与 `--instance NAME` 同用）获得一个严格限定的兼容例外。它只对显式 `intent` 为 `count`、`summary`、`groups`、`sizes`、`top` 且 `include_meta` 为布尔值 `false` 的请求忽略该字段，效果等同未写 `include_meta`，仍返回该 intent 原本的整数或精简对象。`include_meta:true`、非布尔值（如 `0`、`1`、`"false"`、`null`）、其他未列字段、缺少必填 `group_by`/`top`、参数越界以及未给 `intent` 的旧请求冲突仍然拒绝。`paths`、`latest`、`largest` 原本就允许布尔 `include_meta`：`false` 返回路径数组，`true` 返回分页对象。`--normalize` 不是请求字段，不适用于普通 `--query` CLI，也不改变规范 Schema；省略它时 Worker 仍是严格默认模式。
 
+JSONL Worker 还可用 RC7 启动选项 `--guided`（可与 `--instance NAME`、`--normalize` 同用；须与 `--worker` 同用）。它只在引导模式改变显式 `intent` 请求：`top` 禁止 `group_by`，各组分别排名改用必须带 `group_by` 的 `top_each`，显式 `summary` 的 `query` 可为 2..8 个字符串的数组。`--guided` 不是请求字段，不适用于普通 `--query` CLI，也不改变默认 Worker、旧请求或规范 Schema；省略时行为与 RC6 相同。
+
 | intent | 必填与可选专用参数 | 用途 |
 |---|---|---|
 | `count` | 无专用参数；年份筛选时可选 `scan_limit` | 总数整数 |
 | `paths` | 可选 `limit`、`offset`、`include_meta`；年份筛选时另可 `scan_limit` | 路径数组或分页元数据 |
 | `latest`、`largest` | 可选 `limit`、`offset`、`include_meta`；年份筛选时另可 `scan_limit` | 按修改时间或大小降序，缺省 `limit=5` |
-| `summary` | 可选 `scan_limit` | 精简汇总 |
+| `summary` | 可选 `scan_limit` | 精简汇总；仅 `--guided` 下 `query` 可为 2..8 个字符串的数组 |
 | `groups`、`sizes` | 必填 `group_by`，可选 `group_limit`、`scan_limit` | 精简分组计数或大小 |
-| `top` | 必填 `top`，可选 `rank`、`group_by`、`scan_limit`，分组时另可 `group_limit` | 全局或每组 Top |
+| `top` | 必填 `top`，可选 `rank`、`group_by`、`scan_limit`，分组时另可 `group_limit` | 默认模式全局或每组 Top；`--guided` 下禁止 `group_by`，只做整体 Top |
+| `top_each`（仅 `--guided`） | 必填 `group_by` 与 `top`，可选 `rank`、`group_limit`、`scan_limit` | 每组分别 Top，沿用 `top` 的排名、截断与输出规则 |
 
 `limit` 为 `1..50000`（`paths` 默认 50），`offset` 为 `0..2147483647` 且 `offset+limit<=2147483647`。`top` 为 `1..50`。`rank` 默认 `largest`，可取 `largest`、`smallest`、`latest`、`oldest`。`group_limit` 为 `1..1000`、默认 50。`scan_limit` 为 `1..250000`、默认 100000。`max_bytes` 所有模式可设，为 `128..16777216`。JSONL 每行请求（不含 LF）不超过 65536 UTF-8 字节。尽量用一次请求完成需求，勿下载明细自行统计。需完整排名对象时用 `--aggregate --rank RANK --top N`。
 
-可选 `references/request.schema.json`（若附带）只校验含 `intent` 的单条已解析 JSONL 请求，旧式无 `intent` 请求不在范围内。它覆盖对象形状、逐 intent 字段白名单与必填、类型及整数边界、四个年份字段互斥、非聚合 `scan_limit` 仅限年份筛选、`group_by` 语法与去重、`group_limit` 依赖 `group_by` 及 `query` 的控制字符与纯空白；最终以原生解析为准。Schema 保持严格请求契约，不因 Worker 启动时的 `--normalize` 而放宽，即仍不接受 `count`、`summary`、`groups`、`sizes`、`top` 携带 `include_meta:false`。schema 不检查 65536 字节行长、UTF-8 合法性、重复 JSON 成员、`query` 的 `INT_MAX` 字节上限或 `offset+limit<=2147483647`，也识别不出会被原生拒绝的 `1.0`、`1e3` 等整值浮点。
+`--guided` 下的 `top` 只做整体排名，带 `group_by` 或 `group_limit` 一律拒绝；`top_each` 必须同时给出 `group_by` 与 `top`，缺一即 `INVALID_ARGUMENT`。`top_each` 的 `top`、`rank`、`group_limit`、`scan_limit` 范围与默认值同 `top`，输出为分组精简对象，`columns` 为所选维度、`files`、`paths`。默认 Worker 仍拒绝 `top_each` 与数组 `query`；引导 Worker 与 `--normalize` 同用时，`top_each` 按 `top` 的规则忽略布尔 `include_meta:false`。
+
+可选 `references/request.schema.json`（若附带）只校验含 `intent` 的单条已解析 JSONL 请求，旧式无 `intent` 请求不在范围内。它覆盖对象形状、逐 intent 字段白名单与必填、类型及整数边界、四个年份字段互斥、非聚合 `scan_limit` 仅限年份筛选、`group_by` 语法与去重、`group_limit` 依赖 `group_by` 及 `query` 的控制字符与纯空白；最终以原生解析为准。Schema 保持严格请求契约，不因 `--normalize` 或 `--guided` 放宽：不接受 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta:false`，也不包含 `--guided` 专用的 `top_each` 与数组 `query`。schema 不检查 65536 字节行长、UTF-8 合法性、重复 JSON 成员、`query` 的 `INT_MAX` 字节上限或 `offset+limit<=2147483647`，也识别不出会被原生拒绝的 `1.0`、`1e3` 等整值浮点。
 
 ## 分组、时间与输出列
 
@@ -56,32 +61,35 @@ JSONL Worker 可用 RC6 启动选项 `--normalize`（可与 `--instance NAME` �
 - `year` 是 Windows 本地时区的修改年，缺失为 `null`。`name_year` 从文件名本体（排除父目录及最后扩展名）取首个独立四位 ASCII 年份，数值须在 `1900..2099` 且前后不能紧邻 ASCII 数字，未命中为 `null`。例如 `Report_2021_2024.final.pdf` 得 `2021`，`1899-2024.txt` 得 `2024`，`v2024a.md` 得 `2024`，`file20240512.txt`、`２０２４.txt`、`C:\2024\notes.txt` 得 `null`。`year`、`name_year` 可作分组维度，但不能在 query 中写 `year:…`、`name_year:…`；名称年份直接用顶层筛选字段，普通包含年份字样仍用裸词。二者与创建或访问时间无关。
 - 用户说“某年文件”时，先澄清指名称年份还是修改年。涉及多年、区间端点、是否包含无年份、包含还是排除、或“非某年”是否保留无年份时，若这些条件存在歧义，先澄清再查询；能在单次集合请求表达时不要拆成多次。区间年份必须全部枚举。
 - `name_year` 分组中的 `null` 已表示名称年份缺失的文件，足以回答缺年份概况。仅当用户明确需要路径明细时才另查，不以额外 `paths` 重复验证已有分组。需要直接筛出缺年份文件时用 `name_year_missing=true` 或含 `null` 的集合，不要用 `name_year:null` 之类的 query。`name_year_missing` 只表示文件名未解析到年份，不等同于相对某个基准清单缺少文件。
-- 以下成功输出字段均位于响应顶层。`summary` 始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，并含 `files`、`folders`、`total_size_bytes`、`unknown_size`。`groups`、`sizes` 与分组 `top` 同样始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，并含 `group_count`、`groups_truncated`、`columns`、`rows`。`group_count` 是扫描范围内全部不同组数，`groups_truncated` 表示 `rows` 是否被 `group_limit` 截断。无分组 `top` 只含 `complete`（不完整时另含 `matched`、`scanned`）与顶层 `paths`，禁止 `group_limit`。旧 `--aggregate` 始终含 `matched`、`scanned`、`complete`，完整对象字段见 `native/README.md`。
-- `groups` 的列是“所选维度、`files`”。`sizes` 再加 `total_size_bytes`、`unknown_size`，其中大小合计只含已知大小，`unknown_size` 是缺失大小的文件数。分组 `top` 的列是“所选维度、`files`、`paths`”，其中 `files` 是该组全部扫描文件数，`paths` 是按排名顺序排列的该组 Top 路径数组。`rows` 每行与 `columns` 按位置对应，行按 `files` 降序，再按固定维度升序。`group_limit` 只截断展示，不改变 `group_count`。
+- 以下成功输出字段均位于响应顶层。单查询 `summary` 始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，并含 `files`、`folders`、`total_size_bytes`、`unknown_size`。`groups`、`sizes`、分组 `top`（默认模式）与 `top_each`（引导模式）同样始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，并含 `group_count`、`groups_truncated`、`columns`、`rows`。`group_count` 是扫描范围内全部不同组数，`groups_truncated` 表示 `rows` 是否被 `group_limit` 截断。无分组 `top` 只含 `complete`（不完整时另含 `matched`、`scanned`）与顶层 `paths`，禁止 `group_limit`。引导模式下数组 `query` 的 `summary` 响应为顶层 JSON 数组，每项同单查询 `summary` 对象，顺序与请求一致。旧 `--aggregate` 始终含 `matched`、`scanned`、`complete`，完整对象字段见 `native/README.md`。
+- `groups` 的列是“所选维度、`files`”。`sizes` 再加 `total_size_bytes`、`unknown_size`，其中大小合计只含已知大小，`unknown_size` 是缺失大小的文件数。分组 `top` 与 `top_each` 的列是“所选维度、`files`、`paths`”，其中 `files` 是该组全部扫描文件数，`paths` 是按排名顺序排列的该组 Top 路径数组。`rows` 每行与 `columns` 按位置对应，行按 `files` 降序，再按固定维度升序。`group_limit` 只截断展示，不改变 `group_count`。
 - `paths`、`latest`、`largest` 默认返回路径数组。`include_meta=true` 返回含 `items`、`returned`、`limit`、`offset`、`has_more`、`next_offset` 的分页对象。`items` 是本页路径数组，`returned` 是本页条数，`limit`、`offset` 是本次生效值，`has_more` 表示后续是否还有命中，有后续时 `next_offset` 为 `offset+returned`，否则为 `null`。
 
 ## 去重查询、Top、完整性与判空
 
-- 同一范围及分组下，`top` 只调用一次。需要分组排名就带 `group_by`，需要全局排名就不带，不再另调 `largest` 获取同一范围或组的排名。按目录大小用一次 `sizes` 且 `group_by=directory`，多个目录可共享同一范围与条件时合并为一次 `sizes`，不再追加同范围 `largest` 或重复 `sizes`。按 `name_year` 分组已含 `null`，不再为确认缺年份而追加 `paths`。
+- 整体排名用 `top`（`--guided` 下禁止 `group_by`），各组分别排名用 `top_each`（`--guided` 下必填 `group_by`）；默认模式仍用带 `group_by` 的 `top` 表示分组排名。同一范围及分组下只调用一次，不再逐组调用 `top`/`top_each` 或另调 `largest` 获取同一范围或组的排名。按目录大小用一次 `sizes` 且 `group_by=directory`，多个目录可共享同一范围与条件时合并为一次 `sizes`，不再追加同范围 `largest` 或重复 `sizes`。按 `name_year` 分组已含 `null`，不再为确认缺年份而追加 `paths`。
+- 引导模式数组 `summary` 一次可传 2..8 个完整查询，多条件分别汇总或按地区比较时每个唯一查询只提交一次；同一行完全相同的查询字符串只读取一次并在对应位置复用，去重不跨行，也不是同一时点的快照。整行 `max_bytes` 约束整个数组响应；任一查询失败则整行只返回一个错误对象，不输出部分结果。
 - 未启用年份筛选时，聚合一次最多取回 `scan_limit` 项，`matched`、`scanned` 均含目录。仅 `matched==scanned` 时 `complete=true`，否则所有汇总、分组和 Top 只描述按 Path 升序取回的已扫描子集。`complete=true` 只说明扫描完整，`groups_truncated=true` 只说明展示被 `group_limit` 截断。`unknown_size>0` 表示大小合计不完整。启用年份筛选时，先完整取候选并本地过滤；超过 `scan_limit` 直接返回 `SCAN_LIMIT_EXCEEDED`，不产出任何部分结果。
-- `top` 默认 `rank=largest`。大小排名忽略大小未知的文件，时间排名忽略修改时间未知的文件。未参与排名的文件仍计入组 `files`，故路径可少于请求的 N 条。属性相同按 UTF-16 路径升序。精简 `top` 只返回路径。需完整排名对象时用旧 `--aggregate --rank RANK --top N`，其 `top` 项含 `path`（路径字符串）、`size_bytes`（已知字节数或 `null`）、`modified_utc`（UTC 秒字符串或 `null`）。分组维度 `year` 是本地修改年，`name_year` 来自文件名。
-- 判空可依据 `intent=count` 返回 `0`。也可依据 `intent=summary` 返回 `complete=true` 且 `files=0`、`folders=0`。带 `file:` 且完整的 `groups` 或 `sizes` 返回 `rows=[]` 可判无文件命中。`offset=0` 的 `paths`、`latest`、`largest` 返回 `[]`（或 `include_meta=true` 的 `items=[]`、`returned=0`、`has_more=false`）可判无路径命中。无分组 `top` 的顶层 `paths=[]` 可能只是全缺排名属性。`offset>0` 的 `[]` 可能越页。`complete=false` 且无行只说明已扫描子集。错误响应（含 `OUTPUT_LIMIT` 与 `SCAN_LIMIT_EXCEEDED`）均非空集或计数 `0`。无 `file:` 且未启用年份筛选时目录也计入，有命中不能直接当成有文件。启用年份筛选时结果仅含文件，统计与判空以本地过滤后的结果为准，但上述证据条件不变（如 `groups`/`sizes` 仍须带 `file:`）。
+- `top` 与 `top_each` 默认 `rank=largest`。大小排名忽略大小未知的文件，时间排名忽略修改时间未知的文件。未参与排名的文件仍计入组 `files`，故路径可少于请求的 N 条。属性相同按 UTF-16 路径升序。精简 `top` 与 `top_each` 只返回路径。需完整排名对象时用旧 `--aggregate --rank RANK --top N`，其 `top` 项含 `path`（路径字符串）、`size_bytes`（已知字节数或 `null`）、`modified_utc`（UTC 秒字符串或 `null`）。分组维度 `year` 是本地修改年，`name_year` 来自文件名。
+- 判空可依据 `intent=count` 返回 `0`。也可依据 `intent=summary` 返回 `complete=true` 且 `files=0`、`folders=0`；数组 `summary` 须逐项核对，任一项不完整或报错均不可据此判空。带 `file:` 且完整的 `groups` 或 `sizes` 返回 `rows=[]` 可判无文件命中。`offset=0` 的 `paths`、`latest`、`largest` 返回 `[]`（或 `include_meta=true` 的 `items=[]`、`returned=0`、`has_more=false`）可判无路径命中。无分组 `top` 的顶层 `paths=[]` 可能只是全缺排名属性；`top_each` 某行 `paths=[]` 同理只表示该组没有合格排名文件，不等于该组无文件。`offset>0` 的 `[]` 可能越页。`complete=false` 且无行只说明已扫描子集。错误响应（含 `OUTPUT_LIMIT` 与 `SCAN_LIMIT_EXCEEDED`）均非空集或计数 `0`。无 `file:` 且未启用年份筛选时目录也计入，有命中不能直接当成有文件。启用年份筛选时结果仅含文件，统计与判空以本地过滤后的结果为准，但上述证据条件不变（如 `groups`/`sizes` 仍须带 `file:`）。
 - 意外零结果先核对范围、尾斜杠、`file:`、`!` 绑定、OR 分支尖括号、拼写及年份筛选类型。使用年份筛选时再核对全部条件，包括年份范围、包含/排除方向、集合内年份与 `null`、无年份是否应保留、是否误把缺失年份当相对基准缺失。若目标是某名称，即使用户说没找到，也正向查询该名称。排序依据缺失或“某年文件”含义不明时先澄清。要“缺失清单”却未给期望清单、对照目录或索引范围时先澄清。
 - 示例中的目录和名称均为占位。实际查询须说明授权范围、目录尾反斜杠、是否只查文件，以及名称取文件名本体、扩展名和年份边界这些条件，不依赖特定样例目录或命名。
 
 ## 决策与停止条件实例
 
 - 多扩展名且范围明确时，合并为一次查询，如 `--query 'file: "D:\Docs\" ext:pdf;docx' --intent count`。用户只说“文档文件”而未给出扩展名集合时，先问是否就是 `pdf;docx` 或还包括哪些扩展名。集合确认后只查一次，不按扩展名逐个统计。
-- 问各目录内文件的大小合计时，用 `--intent sizes --group-by 'directory'`。`columns` 为 `directory`、`files`、`total_size_bytes`、`unknown_size`，`rows` 仍按 `files` 降序，不按大小排序。`unknown_size>0` 时 `total_size_bytes` 只是已知大小之和。不要追加同范围 `largest`，也不要用路径明细自行求和。`groups_truncated=true` 只说明展示行被 `group_limit` 截断，`group_count` 仍是全部组数。需要更多行时提高 `group_limit`，最多 1000，仍截断就报告仅展示部分组或缩小范围。
-- 问每个目录最大的 2 个文件时，用 `--intent top --top 2 --group-by 'directory' --rank largest`。输出列是 `directory`、`files`、`paths`，`files` 是该组全部已扫描文件数，`paths` 才是按大小排出的该组路径。不要逐目录调用 `largest`。`paths` 少于 2 条可能只是文件大小缺失。`groups_truncated=true` 只截断展示的组，不等于扫描不完整。
-- 精简 `summary`、`groups`、`sizes`、`top` 始终含 `complete`，只有 `complete=false` 才另含 `matched`、`scanned`。`complete=true` 仅表示 `matched==scanned`。`complete=false` 时，上述汇总、分组和排名只覆盖按 Path 升序取回的 `scanned` 子集。`groups_truncated=true`、`unknown_size>0` 或 `paths` 少于 N 条都不表示扫描不完整。
-- 未启用年份筛选时，`complete=false` 且 `scan_limit<250000` 可提高上限重查。到 250000 仍不完整就明确报告不完整并停止，不要反复重试或以部分子集作答。启用年份筛选时，候选超限直接返回 `SCAN_LIMIT_EXCEEDED`，无部分结果，可在范围内提高 `scan_limit`，仍失败就报告并停止。`OUTPUT_LIMIT` 按预算段处理，也无部分结果。
+- 只数各目录内的文件份数时，用 `--intent groups --group-by 'directory'`，列只有维度与 `files`。还要大小合计时用 `--intent sizes --group-by 'directory'`，`columns` 为 `directory`、`files`、`total_size_bytes`、`unknown_size`，`rows` 仍按 `files` 降序，不按大小排序。`unknown_size>0` 时 `total_size_bytes` 只是已知大小之和。不要追加同范围 `largest`，也不要用路径明细自行求和。`groups_truncated=true` 只说明展示行被 `group_limit` 截断，`group_count` 仍是全部组数。需要更多行时提高 `group_limit`，最多 1000，仍截断就报告仅展示部分组或缩小范围。
+- 问每个目录最大的 2 个文件时，`--guided` Worker 用 `{"intent":"top_each","group_by":"directory","top":2,"rank":"largest"}`；默认模式或 CLI 用 `top` 配 `group_by`（如 `--intent top --top 2 --group-by 'directory' --rank largest`）。输出列是 `directory`、`files`、`paths`，`files` 是该组全部已扫描文件数，`paths` 才是按大小排出的该组路径。不要逐目录调用 `largest` 或 `top_each`。`paths` 少于 2 条可能只是文件大小缺失。`groups_truncated=true` 只截断展示的组，不等于扫描不完整。
+- 整体 Top 与各组 Top 不同：只看所有命中合起来的前 N 名时用 `--intent top --top N`，`--guided` 下不得带 `group_by`；只有明确要每组各自前 N 名时才用 `top_each` 并给 `group_by`。`top_each` 在默认 Worker 返回 `INVALID_ARGUMENT`，引导 Worker 中 `top` 带 `group_by` 同样拒绝。
+- 计数与字节不同：`count` 只给总命中数；`summary` 给总份数、目录数与总字节；`groups` 按组只给文件数；`sizes` 按组同时给文件数与字节合计。按地区比较时，用一次数组 `summary` 提交各地区完整查询，如 `{"intent":"summary","query":["file: \"D:\\Docs\\\" 华东","file: \"D:\\Docs\\\" 华南"]}`，按序读取并逐项核对 `complete`。地区不一定等于目录，不能直接把地区名当 `directory` 分组；只有确认地区与目录一一对应时才可按目录聚合。
+- 精简 `summary`、`groups`、`sizes`、`top`、`top_each` 始终含 `complete`（数组 `summary` 的每一项各自含 `complete`），只有 `complete=false` 才另含 `matched`、`scanned`。`complete=true` 仅表示 `matched==scanned`。`complete=false` 时，上述汇总、分组和排名只覆盖按 Path 升序取回的 `scanned` 子集。`groups_truncated=true`、`unknown_size>0` 或 `paths` 少于 N 条都不表示扫描不完整。
+- 未启用年份筛选时，`complete=false` 且 `scan_limit<250000` 可提高上限重查。到 250000 仍不完整就明确报告不完整并停止，不要反复重试或以部分子集作答。启用年份筛选时，候选超限直接返回 `SCAN_LIMIT_EXCEEDED`，无部分结果，可在范围内提高 `scan_limit`，仍失败就报告并停止。`OUTPUT_LIMIT` 按预算段处理，也无部分结果；数组 `summary` 超限时先调高整行 `max_bytes`，仍超再减少查询项数或缩小查询，不得把部分项当完整答案。
 - 除下述有限补查外，已有上述判空确证即停止，不再追加确认查询；无分组 `top` 的顶层 `paths=[]` 不能单独判空。仅当结果属于完整判空且措辞是否必须整段字面仍有歧义时，才允许补查至多一次：只改未受字面约束的关键词（如“练习资料”空改查“练习”），保留范围、`file:`/`ext:` 类型、年份等其余限制与请求参数，禁删指定字样；再空即停。部分结果、错误或无歧义的空不补查。
 - 先问再查的典型情况包括无法从上下文判断“2024 年文件”指名称年份还是修改年，包含或排除年份时是否保留无年份仍有歧义，“文档”未给出扩展名集合，“缺失清单”没有期望清单、对照目录或索引范围，以及取前几名时排序依据不明。确认为名称年份后用顶层年份字段，确认为修改年才用 `dm:YYYY`。上下文已明确时不重复追问。
 
 ## 预算、错误与示例
 
-`max_bytes` 只计成功 JSON 加末尾 LF 的 UTF-8 字节，错误不计且不受限。超限返回 `OUTPUT_LIMIT`（`error.exit=3`），无部分结果，Worker 后续行继续处理。先调高 `max_bytes`，仍超再减 `limit`、`top` 或 `group_limit`，路径分页可用 `offset`（仅无需前页，禁跳过所需答案）。仅当分页元数据非必需时关闭 `include_meta`。勿降 `scan_limit` 或收窄 `query` 来掩盖超限。年份筛选候选超过上限返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`），可在允许范围内调高 `scan_limit`，仍超则如实报告，不得用部分结果作答。其余错误原样报告，不自动重查。将 `$pl` 设为实际可执行路径后：
+`max_bytes` 只计成功 JSON 加末尾 LF 的 UTF-8 字节，错误不计且不受限。超限返回 `OUTPUT_LIMIT`（`error.exit=3`），无部分结果，Worker 后续行继续处理。先调高 `max_bytes`，仍超再减 `limit`、`top` 或 `group_limit`，路径分页可用 `offset`（仅无需前页，禁跳过所需答案）。仅当分页元数据非必需时关闭 `include_meta`。勿降 `scan_limit` 或收窄 `query` 来掩盖超限。年份筛选候选超过上限返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`），可在允许范围内调高 `scan_limit`，仍超则如实报告，不得用部分结果作答。引导模式数组 `summary` 的 `max_bytes` 按整条响应计算，不按单项；任一查询失败时整行只返回一个错误对象，不输出部分数组，Worker 继续处理后续行。其余错误原样报告，不自动重查。将 `$pl` 设为实际可执行路径后：
 
 ```powershell
 & $pl --query 'file: "D:\Docs\" ext:pdf' --name-year 2024 --intent count --max-bytes 4096 | ConvertFrom-Json
@@ -105,7 +113,29 @@ JSONL 示例中 `group_by` 是字符串，年份字段位于顶层，每行独�
 {"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"top","group_by":"directory","top":2,"rank":"largest","max_bytes":32768}
 ```
 
-RC6 的可选归一化只用于已显式选择上述五种汇总类 intent、但仍发送 `include_meta:false` 的 Worker 客户端。先以 `& $pl --instance 'WorkIndex' --worker --normalize` 启动；默认 `--worker` 仍拒绝下列请求，普通 `--query` CLI 与 Schema 也不接受这一例外：
+RC7 引导 Worker（可用 `& $pl --instance 'WorkIndex' --worker --normalize --guided` 启动）区分整体与分组排名，并可在同一行比较多个地区或其他条件的汇总。以下请求仅引导 Worker 接受；默认 Worker 拒绝 `top_each`、带 `group_by` 的 `top` 与数组 `query`。响应中的路径与数值仅示意字段关系：
+
+```jsonl
+{"query":"file: \"D:\\Docs\\\" ext:log","intent":"top","top":3,"rank":"largest"}
+{"query":"file: \"D:\\Docs\\\" ext:log","intent":"top_each","group_by":"directory","top":2,"rank":"largest"}
+{"query":"file: \"D:\\Docs\\\" ext:log","intent":"groups","group_by":"directory"}
+{"query":"file: \"D:\\Docs\\\" ext:log","intent":"sizes","group_by":"directory"}
+{"query":["file: \"D:\\Docs\\\" 华东","file: \"D:\\Docs\\\" 华南","file: \"D:\\Docs\\\" 华东"],"intent":"summary","max_bytes":16384}
+```
+
+对应响应依次为整体 Top、每组 Top、每组份数、每组数量与字节，以及按序的 3 项 `summary` 数组（第 3 项复用第 1 项，同一行中完全相同的查询字符串只读取一次；整行共用 `max_bytes`）：
+
+```json
+{"complete":true,"paths":["C:\\Docs\\b.log","C:\\Docs\\c.log","C:\\Docs\\a.log"]}
+{"complete":true,"group_count":2,"groups_truncated":false,"columns":["directory","files","paths"],"rows":[["C:\\Docs",3,["C:\\Docs\\b.log","C:\\Docs\\c.log"]],["C:\\Work",1,["C:\\Work\\a.log"]]]}
+{"complete":true,"group_count":2,"groups_truncated":false,"columns":["directory","files"],"rows":[["C:\\Docs",3],["C:\\Work",1]]}
+{"complete":true,"group_count":2,"groups_truncated":false,"columns":["directory","files","total_size_bytes","unknown_size"],"rows":[["C:\\Docs",3,1536,0],["C:\\Work",1,512,0]]}
+[{"complete":true,"files":3,"folders":0,"total_size_bytes":1536,"unknown_size":0},{"complete":true,"files":1,"folders":0,"total_size_bytes":512,"unknown_size":0},{"complete":true,"files":3,"folders":0,"total_size_bytes":1536,"unknown_size":0}]
+```
+
+引导模式边界：`{"intent":"top","top":3,"group_by":"directory"}` 与 `{"intent":"top_each","top":2}` 均返回 `INVALID_ARGUMENT`；`top_each` 缺少 `top`、带 `limit` 等未列字段，或数组 `query` 为 1 项、9 项、空数组、非字符串、空白项时也拒绝。数组 `summary` 的 `scan_limit`、年份筛选与其他字段对整行共用；任一项失败（如某项超过 `scan_limit` 返回 `SCAN_LIMIT_EXCEEDED`）时整行只返回一个错误对象，不输出部分数组，Worker 继续处理后续行。去重只在同一行内生效，不跨行缓存，也不构成同一时点的快照。
+
+RC6 的 `--normalize` 只用于已显式选择上述五种汇总类 intent、但仍发送 `include_meta:false` 的 Worker 客户端；与 `--guided` 同用时，`top_each` 也按 `top` 的规则忽略布尔 `include_meta:false`。先以 `& $pl --instance 'WorkIndex' --worker --normalize` 启动；默认 `--worker` 仍拒绝下列请求，普通 `--query` CLI 与 Schema 也不接受这一例外：
 
 ```jsonl
 {"query":"file: \"D:\\Docs\\\"","intent":"count","include_meta":false,"max_bytes":4096}

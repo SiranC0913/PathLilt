@@ -1,6 +1,15 @@
 # 更新日志
 
-## 0.6.0-rc.6（发布候选版）
+## 0.6.0-rc.7（发布候选版）
+
+- 版本标识更新为 `0.6.0-rc.7`。JSONL Worker 新增 `--guided` 启动选项，可与 `--instance`、`--normalize` 同用；普通 CLI、默认 Worker 和既有请求 Schema 不变。
+- 仅在引导 Worker 中，`intent=top` 禁止 `group_by`，新增必填 `group_by` 的 `intent=top_each` 表示各组分别排名。两者均必填 `top`，可设 `rank` 与 `scan_limit`；`top_each` 可设 `group_limit`，均不接受 `limit`。
+- 仅在引导 Worker 中，显式 `intent=summary` 的 `query` 可传 2..8 个字符串组成的数组，其他字段由各项共用。响应按输入顺序返回由各项精简 `summary` 组成的 JSON 数组；同一行相同查询字符串只读取一次，整行共用 `max_bytes`，任一项失败时整行只返回一个错误对象。
+- 数组 `summary` 不跨行缓存，也不提供快照语义。默认 Worker 仍拒绝 `top_each` 与数组 `query`。
+- 公开烟测增加 `--guided` 的离线参数拒绝检查，并在 `-Live` 中核对整体 `top`、`top_each`、有序数组 `summary` 与默认 Worker 等价基线的一致性。
+- 支持范围仍以 Windows x64 与 Everything 1.5 为限，其他系统、架构或 Everything 版本未验证。
+
+## 0.6.0-rc.6（历史记录）
 
 - 精简 Skill 核心说明，说明何时先索要对照清单、何时直接检索，以及如何一次完成各目录的排名。
 - JSONL Worker 新增启动选项 `--worker --normalize`。仅当请求显式给出 `intent` 为 `count`、`summary`、`groups`、`sizes` 或 `top`，且顶层 `include_meta` 为 JSON 布尔值 `false` 时，Worker 在检查类型和重复字段后、检查意图允许的字段前忽略该字段。其他输入仍按原规则处理：`include_meta:true` 与非布尔值不获放宽，无显式 `intent` 的聚合请求仍拒绝 `include_meta:false`，`paths`、`latest`、`largest` 继续遵循原有规则，未允许的字段组合仍被拒绝。
