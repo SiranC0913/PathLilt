@@ -1,10 +1,10 @@
-# 参与 PathLilt 0.7.0-rc.1
+# 参与 PathLilt 0.7.0
 
 请先阅读 [README.md](README.md)，从当前分支构建并测试。已验证的环境为 Windows x64 与 Everything 1.5。
 
 ## 报告故障
 
-- 使用[故障报告模板](.github/ISSUE_TEMPLATE/bug_report.md)，给出 `PathLilt 0.7.0-rc.1` 的 `--version` 实际输出、最小复现、预期与实际、退出码及错误码。
+- 使用[故障报告模板](.github/ISSUE_TEMPLATE/bug_report.md)，给出 `PathLilt 0.7.0` 的 `--version` 实际输出、最小复现、预期与实际、退出码及错误码。
 - 说明是否使用年份筛选、`--name-year`、`--name-year-missing`、`--name-year-in`、`--name-year-not-in`、`name_year`、`name_year_missing`、`name_year_in`、`name_year_not_in` 或 `scan_limit`，以及问题是否涉及 `SCAN_LIMIT_EXCEEDED`。
 - 说明是否稳定复现、使用命令行还是 JSONL Worker、是否启用 `--normalize` 或 `--guided`，以及是否只在特定 Everything 实例或索引状态下出现。
 - 若问题涉及 `pathlilt/references/request.schema.json` 或 `include_meta:false`，请注明是否同时用默认 `--worker` 与 `--worker --normalize` 复现，并附脱敏后的最小请求与实际响应。
@@ -36,7 +36,7 @@
 pwsh -File ./smoke-test.ps1
 ```
 
-默认烟测检查 `PathLilt 0.7.0-rc.1` 版本输出、CLI 与 Worker 的离线行为，以及使用无效实例验证的严格/归一化差异和 `--guided` 参数边界。`-Live` 会在本机临时目录创建并清理合成文件与年份样本，再查询本机 Everything 当前索引，并核对 `--worker --normalize`、整体 `top`、`top_each` 与数组 `summary` 的等价基线结果。确认可以访问该索引时运行：
+默认烟测检查 `PathLilt 0.7.0` 版本输出、CLI 与 Worker 的离线行为，以及使用无效实例验证的严格/归一化差异和 `--guided` 参数边界。`-Live` 会在本机临时目录创建并清理合成文件与年份样本，再查询本机 Everything 当前索引，并核对 `--worker --normalize`、整体 `top`、`top_each` 与数组 `summary` 的等价基线结果。确认可以访问该索引时运行：
 
 ```powershell
 pwsh -File ./smoke-test.ps1 -Live
