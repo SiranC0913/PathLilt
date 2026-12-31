@@ -265,12 +265,12 @@ function Remove-SmokeSample {
 $versionRun = Invoke-Native -Arguments @('--version')
 Assert-True ($versionRun.ExitCode -eq 0) "Version check exited with $($versionRun.ExitCode): $($versionRun.Stdout)"
 Assert-True ($versionRun.Stderr.Length -eq 0) "Version check wrote stderr: $($versionRun.Stderr)"
-Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.6.0-rc.7') "Unexpected version: $($versionRun.Stdout.Trim())"
+Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.7.0-rc.1') "Unexpected version: $($versionRun.Stdout.Trim())"
 
 $helpRun = Invoke-Native -Arguments @('--help')
 Assert-True ($helpRun.ExitCode -eq 0) "Help check exited with $($helpRun.ExitCode)."
 Assert-True ($helpRun.Stderr.Length -eq 0) "Help check wrote stderr: $($helpRun.Stderr)"
-foreach ($token in @('PathLilt 0.6.0-rc.7', 'Usage:', '--query', '--worker', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
+foreach ($token in @('PathLilt 0.7.0-rc.1', 'Usage:', '--query', '--worker', '--contract', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
     Assert-True ($helpRun.Stdout.Contains($token)) "Help output is missing: $token"
 }
 
@@ -307,6 +307,12 @@ $invalidCli = @(
     [pscustomobject]@{ Name = 'both name year sets'; Args = [string[]]@('--query', 'x', '--name-year-in', '2024', '--name-year-not-in', '2025') }
     [pscustomobject]@{ Name = 'name year set conflicts with scalar'; Args = [string[]]@('--query', 'x', '--name-year-in', '2024', '--name-year', '2024') }
     [pscustomobject]@{ Name = 'not-in set conflicts with missing'; Args = [string[]]@('--query', 'x', '--name-year-not-in', '2024', '--name-year-missing') }
+    [pscustomobject]@{ Name = 'contract without worker'; Args = [string[]]@('--contract') }
+    [pscustomobject]@{ Name = 'contract with query'; Args = [string[]]@('--worker', '--contract', '--query', 'x') }
+    [pscustomobject]@{ Name = 'contract with normalize'; Args = [string[]]@('--worker', '--contract', '--normalize') }
+    [pscustomobject]@{ Name = 'contract with guided'; Args = [string[]]@('--worker', '--contract', '--guided') }
+    [pscustomobject]@{ Name = 'duplicate contract'; Args = [string[]]@('--worker', '--contract', '--contract') }
+    [pscustomobject]@{ Name = 'contract with aggregate'; Args = [string[]]@('--worker', '--contract', '--aggregate') }
 )
 foreach ($case in $invalidCli) {
     $run = Invoke-Native -Arguments $case.Args
@@ -532,6 +538,138 @@ try {
 }
 Assert-True ($guidedNormalizedOfflineCloseIssues.Count -eq 0) ($guidedNormalizedOfflineCloseIssues -join ' ')
 
+$contractOfflineWorker = Start-Worker -Arguments ([string[]]@('--instance', $missingInstance, '--worker', '--contract'))
+$contractOfflineCloseIssues = @()
+try {
+    $response = Send-WorkerLine -Worker $contractOfflineWorker -Line '{'
+    Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context 'contract worker malformed JSON'
+
+    $response = Send-WorkerLine -Worker $contractOfflineWorker -Line '{"result":"count","where":"x","result":"count"}'
+    Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context 'contract worker duplicate JSON key'
+
+    $tooManyContractYears = ((1..202 | ForEach-Object { 'null' }) -join ',')
+    $tooManyContractYearsLine = '{"result":"count","where":"x","name_year_in":[' + $tooManyContractYears + ']}'
+    $invalidContractRequests = @(
+        [pscustomobject]@{ Name = 'non-object request'; Line = '[]' }
+        [pscustomobject]@{ Name = 'empty object'; Line = '{}' }
+        [pscustomobject]@{ Name = 'missing result'; Line = '{"where":"x"}' }
+        [pscustomobject]@{ Name = 'missing where'; Line = '{"result":"count"}' }
+        [pscustomobject]@{ Name = 'unknown field'; Line = '{"result":"count","where":"x","extra":1}' }
+        [pscustomobject]@{ Name = 'legacy query field'; Line = '{"query":"x","intent":"count"}' }
+        [pscustomobject]@{ Name = 'legacy intent field'; Line = '{"result":"count","where":"x","intent":"count"}' }
+        [pscustomobject]@{ Name = 'legacy include_meta field'; Line = '{"result":"count","where":"x","include_meta":false}' }
+        [pscustomobject]@{ Name = 'legacy group_by field'; Line = '{"result":"top","where":"x","n":1,"group_by":"extension"}' }
+        [pscustomobject]@{ Name = 'legacy group_limit field'; Line = '{"result":"top","where":"x","n":1,"by":"extension","group_limit":10}' }
+        [pscustomobject]@{ Name = 'legacy sort field'; Line = '{"result":"paths","where":"x","sort":"name"}' }
+        [pscustomobject]@{ Name = 'duplicate contract field'; Line = '{"result":"count","where":"x","where":"y"}' }
+        [pscustomobject]@{ Name = 'result non-string'; Line = '{"result":1,"where":"x"}' }
+        [pscustomobject]@{ Name = 'unsupported result'; Line = '{"result":"list","where":"x"}' }
+        [pscustomobject]@{ Name = 'compare without array'; Line = '{"result":"compare","where":"x"}' }
+        [pscustomobject]@{ Name = 'where single-item array'; Line = '{"result":"count","where":["x"]}' }
+        [pscustomobject]@{ Name = 'compare single-item array'; Line = '{"result":"compare","where":["x"]}' }
+        [pscustomobject]@{ Name = 'where nine-item array'; Line = '{"result":"count","where":["a","b","c","d","e","f","g","h","i"]}' }
+        [pscustomobject]@{ Name = 'where non-string branch'; Line = '{"result":"count","where":["x",1]}' }
+        [pscustomobject]@{ Name = 'where numeric branch'; Line = '{"result":"count","where":[2024,2025]}' }
+        [pscustomobject]@{ Name = 'where scalar number'; Line = '{"result":"count","where":5}' }
+        [pscustomobject]@{ Name = 'where blank scalar'; Line = '{"result":"count","where":"   "}' }
+        [pscustomobject]@{ Name = 'where empty union branch'; Line = '{"result":"count","where":["","x"]}' }
+        [pscustomobject]@{ Name = 'where blank union branch'; Line = '{"result":"count","where":["x","   "]}' }
+        [pscustomobject]@{ Name = 'by with paths'; Line = '{"result":"paths","where":"x","by":"extension"}' }
+        [pscustomobject]@{ Name = 'by with page'; Line = '{"result":"page","where":"x","by":"extension"}' }
+        [pscustomobject]@{ Name = 'by with compare'; Line = '{"result":"compare","where":["x","y"],"by":"extension"}' }
+        [pscustomobject]@{ Name = 'by non-string'; Line = '{"result":"count","where":"x","by":1}' }
+        [pscustomobject]@{ Name = 'by unsupported dimension'; Line = '{"result":"count","where":"x","by":"unknown"}' }
+        [pscustomobject]@{ Name = 'n with count'; Line = '{"result":"count","where":"x","n":1}' }
+        [pscustomobject]@{ Name = 'n with total'; Line = '{"result":"total","where":"x","n":1}' }
+        [pscustomobject]@{ Name = 'top missing n'; Line = '{"result":"top","where":"x"}' }
+        [pscustomobject]@{ Name = 'top n zero'; Line = '{"result":"top","where":"x","n":0}' }
+        [pscustomobject]@{ Name = 'top n above max'; Line = '{"result":"top","where":"x","n":51}' }
+        [pscustomobject]@{ Name = 'top n float'; Line = '{"result":"top","where":"x","n":1.5}' }
+        [pscustomobject]@{ Name = 'top n boolean'; Line = '{"result":"top","where":"x","n":true}' }
+        [pscustomobject]@{ Name = 'order with count'; Line = '{"result":"count","where":"x","order":"latest"}' }
+        [pscustomobject]@{ Name = 'order non-string'; Line = '{"result":"top","where":"x","n":1,"order":1}' }
+        [pscustomobject]@{ Name = 'order unsupported value'; Line = '{"result":"top","where":"x","n":1,"order":"newest"}' }
+        [pscustomobject]@{ Name = 'limit with count'; Line = '{"result":"count","where":"x","limit":1}' }
+        [pscustomobject]@{ Name = 'offset with total'; Line = '{"result":"total","where":"x","offset":0}' }
+        [pscustomobject]@{ Name = 'limit zero'; Line = '{"result":"paths","where":"x","limit":0}' }
+        [pscustomobject]@{ Name = 'offset non-integer'; Line = '{"result":"paths","where":"x","offset":"0"}' }
+        [pscustomobject]@{ Name = 'offset plus limit overflow'; Line = '{"result":"paths","where":"x","limit":1,"offset":2147483647}' }
+        [pscustomobject]@{ Name = 'max_bytes non-integer'; Line = '{"result":"count","where":"x","max_bytes":"128"}' }
+        [pscustomobject]@{ Name = 'max_bytes below range'; Line = '{"result":"count","where":"x","max_bytes":127}' }
+        [pscustomobject]@{ Name = 'max_bytes above range'; Line = '{"result":"count","where":"x","max_bytes":16777217}' }
+        [pscustomobject]@{ Name = 'scan_limit non-integer'; Line = '{"result":"count","where":"x","scan_limit":"10"}' }
+        [pscustomobject]@{ Name = 'scan_limit zero with year'; Line = '{"result":"count","where":"x","name_year":2024,"scan_limit":0}' }
+        [pscustomobject]@{ Name = 'scan_limit above max with year'; Line = '{"result":"count","where":"x","name_year":2024,"scan_limit":250001}' }
+        [pscustomobject]@{ Name = 'scan_limit with paths without year'; Line = '{"result":"paths","where":"x","scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'scan_limit with page without year'; Line = '{"result":"page","where":"x","scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'name_year non-integer'; Line = '{"result":"count","where":"x","name_year":"2024"}' }
+        [pscustomobject]@{ Name = 'name_year below range'; Line = '{"result":"count","where":"x","name_year":1899}' }
+        [pscustomobject]@{ Name = 'name_year above range'; Line = '{"result":"count","where":"x","name_year":2100}' }
+        [pscustomobject]@{ Name = 'name_year_missing false'; Line = '{"result":"count","where":"x","name_year_missing":false}' }
+        [pscustomobject]@{ Name = 'name_year_missing non-boolean'; Line = '{"result":"count","where":"x","name_year_missing":1}' }
+        [pscustomobject]@{ Name = 'name_year_in not array'; Line = '{"result":"count","where":"x","name_year_in":2024}' }
+        [pscustomobject]@{ Name = 'name_year_not_in not array'; Line = '{"result":"count","where":"x","name_year_not_in":2024}' }
+        [pscustomobject]@{ Name = 'name_year_in empty'; Line = '{"result":"count","where":"x","name_year_in":[]}' }
+        [pscustomobject]@{ Name = 'name_year_in duplicate'; Line = '{"result":"count","where":"x","name_year_in":[2024,2024]}' }
+        [pscustomobject]@{ Name = 'name_year_in duplicate null'; Line = '{"result":"count","where":"x","name_year_in":[null,null]}' }
+        [pscustomobject]@{ Name = 'name_year_in below range'; Line = '{"result":"count","where":"x","name_year_in":[1899]}' }
+        [pscustomobject]@{ Name = 'name_year_not_in above range'; Line = '{"result":"count","where":"x","name_year_not_in":[2100]}' }
+        [pscustomobject]@{ Name = 'name_year_in string entry'; Line = '{"result":"count","where":"x","name_year_in":["2024"]}' }
+        [pscustomobject]@{ Name = 'name_year_in float entry'; Line = '{"result":"count","where":"x","name_year_in":[2024.5]}' }
+        [pscustomobject]@{ Name = 'name_year_in too large'; Line = $tooManyContractYearsLine }
+        [pscustomobject]@{ Name = 'both name year sets'; Line = '{"result":"count","where":"x","name_year_in":[2024],"name_year_not_in":[2025]}' }
+        [pscustomobject]@{ Name = 'name_year_in conflicts with scalar'; Line = '{"result":"count","where":"x","name_year":2024,"name_year_in":[2024]}' }
+        [pscustomobject]@{ Name = 'name_year_missing conflicts with scalar'; Line = '{"result":"count","where":"x","name_year":2024,"name_year_missing":true}' }
+        [pscustomobject]@{ Name = 'name_year_not_in conflicts with missing'; Line = '{"result":"count","where":"x","name_year_missing":true,"name_year_not_in":[2024]}' }
+    )
+    foreach ($case in $invalidContractRequests) {
+        $response = Send-WorkerLine -Worker $contractOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "contract worker $($case.Name)"
+    }
+
+    $validContractRequests = @(
+        [pscustomobject]@{ Name = 'count string'; Line = '{"result":"count","where":"offline-smoke-missing"}' }
+        [pscustomobject]@{ Name = 'count empty where'; Line = '{"result":"count","where":""}' }
+        [pscustomobject]@{ Name = 'count union'; Line = '{"result":"count","where":["offline-smoke-a","offline-smoke-b"]}' }
+        [pscustomobject]@{ Name = 'count union with duplicate branch'; Line = '{"result":"count","where":["offline-smoke-a","offline-smoke-a","offline-smoke-b"]}' }
+        [pscustomobject]@{ Name = 'count duplicate branches'; Line = '{"result":"count","where":["offline-smoke-a","offline-smoke-a"]}' }
+        [pscustomobject]@{ Name = 'count groups'; Line = '{"result":"count","where":"offline-smoke-missing","by":"extension"}' }
+        [pscustomobject]@{ Name = 'count year'; Line = '{"result":"count","where":"offline-smoke-missing","name_year":2024}' }
+        [pscustomobject]@{ Name = 'count year with scan_limit'; Line = '{"result":"count","where":"offline-smoke-missing","name_year":2024,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'count missing year'; Line = '{"result":"count","where":"offline-smoke-missing","name_year_missing":true,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'count name_year_in'; Line = '{"result":"count","where":"offline-smoke-missing","name_year_in":[2023,2025,null]}' }
+        [pscustomobject]@{ Name = 'count name_year_not_in'; Line = '{"result":"count","where":"offline-smoke-missing","name_year_not_in":[2024,2026],"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'total summary'; Line = '{"result":"total","where":"offline-smoke-missing"}' }
+        [pscustomobject]@{ Name = 'total sizes'; Line = '{"result":"total","where":"offline-smoke-missing","by":"extension"}' }
+        [pscustomobject]@{ Name = 'total union'; Line = '{"result":"total","where":["offline-smoke-a","offline-smoke-b"]}' }
+        [pscustomobject]@{ Name = 'top global'; Line = '{"result":"top","where":"offline-smoke-missing","n":2,"order":"latest"}' }
+        [pscustomobject]@{ Name = 'top limited scan'; Line = '{"result":"top","where":"offline-smoke-missing","n":2,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'top grouped'; Line = '{"result":"top","where":"offline-smoke-missing","n":2,"by":"extension"}' }
+        [pscustomobject]@{ Name = 'top grouped options'; Line = '{"result":"top","where":"offline-smoke-missing","n":2,"by":"extension","order":"smallest","scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'top union'; Line = '{"result":"top","where":["offline-smoke-a","offline-smoke-b"],"n":2}' }
+        [pscustomobject]@{ Name = 'paths defaults'; Line = '{"result":"paths","where":"offline-smoke-missing"}' }
+        [pscustomobject]@{ Name = 'paths paging'; Line = '{"result":"paths","where":"offline-smoke-missing","limit":10,"offset":0,"max_bytes":2048}' }
+        [pscustomobject]@{ Name = 'paths year paging'; Line = '{"result":"paths","where":"offline-smoke-missing","name_year":2024,"limit":3,"offset":1,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'page defaults'; Line = '{"result":"page","where":"offline-smoke-missing"}' }
+        [pscustomobject]@{ Name = 'page paging'; Line = '{"result":"page","where":"offline-smoke-missing","limit":10,"offset":0}' }
+        [pscustomobject]@{ Name = 'page year paging'; Line = '{"result":"page","where":"offline-smoke-missing","name_year":2024,"limit":5,"offset":0,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'page union'; Line = '{"result":"page","where":["offline-smoke-a","offline-smoke-b"],"limit":5}' }
+        [pscustomobject]@{ Name = 'compare duplicate branches'; Line = '{"result":"compare","where":["offline-smoke-a","offline-smoke-a"]}' }
+        [pscustomobject]@{ Name = 'compare three branches'; Line = '{"result":"compare","where":["offline-smoke-a","offline-smoke-b","offline-smoke-a"]}' }
+        [pscustomobject]@{ Name = 'compare year'; Line = '{"result":"compare","where":["offline-smoke-a","offline-smoke-b"],"name_year":2024,"scan_limit":1000}' }
+    )
+    foreach ($case in $validContractRequests) {
+        $response = Send-WorkerLine -Worker $contractOfflineWorker -Line $case.Line
+        Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context "contract worker $($case.Name)"
+    }
+
+    $response = Send-WorkerLine -Worker $contractOfflineWorker -Line '{"result":"count","where":"offline-smoke-missing","name_year":2024,"scan_limit":1000}'
+    Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context 'contract worker recovery'
+} finally {
+    $contractOfflineCloseIssues = @(Complete-Worker -Worker $contractOfflineWorker)
+}
+Assert-True ($contractOfflineCloseIssues.Count -eq 0) ($contractOfflineCloseIssues -join ' ')
+
 if ($Live) {
     $id = [guid]::NewGuid().ToString('N')
     $letters = -join ($id.ToCharArray() | ForEach-Object {
@@ -555,6 +693,7 @@ if ($Live) {
     $normalizedLiveWorker = $null
     $guidedLiveWorker = $null
     $guidedNormalizedLiveWorker = $null
+    $contractLiveWorker = $null
     $liveFailure = $null
     $cleanupIssues = [System.Collections.Generic.List[string]]::new()
 
@@ -594,6 +733,7 @@ if ($Live) {
         $normalizedLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--normalize'))
         $guidedLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--guided'))
         $guidedNormalizedLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--normalize', '--guided'))
+        $contractLiveWorker = Start-Worker -Arguments ([string[]]@('--worker', '--contract'))
         $scope = 'file: "' + $sampleDir + '\" '
         $baseQuery = $scope + $marker
         $countLine = ConvertTo-Json -InputObject @{ query = $baseQuery; intent = 'count' } -Compress
@@ -891,9 +1031,157 @@ if ($Live) {
         $recoveryResponse = Send-WorkerLine -Worker $liveWorker -Line $countLine
         $recoveredCount = Read-Count -Text $recoveryResponse -Context 'live recovery after OUTPUT_LIMIT'
         Assert-True ($recoveredCount -eq 4) "Worker did not recover after OUTPUT_LIMIT: $recoveredCount"
+
+        $monthlyQuery = $scope + "$marker 月报"
+        $quarterlyQuery = $scope + "$marker 季报"
+        $contractCountCases = @(
+            [pscustomobject]@{ Name = 'marker total'; Request = @{ result = 'count'; where = $baseQuery }; Expected = 4 }
+            [pscustomobject]@{ Name = 'year candidates include directory'; Request = @{ result = 'count'; where = $yearQuery }; Expected = 4 }
+            [pscustomobject]@{ Name = 'year filtered files'; Request = @{ result = 'count'; where = $yearQuery; name_year = 2024 }; Expected = 2 }
+            [pscustomobject]@{ Name = 'missing year files'; Request = @{ result = 'count'; where = $baseQuery; name_year_missing = $true }; Expected = 4 }
+            [pscustomobject]@{ Name = 'union of two branches'; Request = @{ result = 'count'; where = @($monthlyQuery, $quarterlyQuery) }; Expected = 3 }
+            [pscustomobject]@{ Name = 'deduplicated union'; Request = @{ result = 'count'; where = @($monthlyQuery, $monthlyQuery, $quarterlyQuery) }; Expected = 3 }
+            [pscustomobject]@{ Name = 'duplicate branches collapse'; Request = @{ result = 'count'; where = @($monthlyQuery, $monthlyQuery) }; Expected = 2 }
+            [pscustomobject]@{ Name = 'name_year_in filtered files'; Request = @{ result = 'count'; where = $yearQuery; name_year_in = @(2024, 2025); scan_limit = 1000 }; Expected = 3 }
+        )
+        foreach ($check in $contractCountCases) {
+            $line = ConvertTo-Json -InputObject $check.Request -Compress
+            $response = Send-WorkerLine -Worker $contractLiveWorker -Line $line
+            $actual = Read-Count -Text $response -Context "contract live $($check.Name)"
+            Assert-True ($actual -eq $check.Expected) "Contract live $($check.Name): expected $($check.Expected), got $actual"
+        }
+
+        $contractGroupLine = ConvertTo-Json -InputObject @{ result = 'count'; where = $baseQuery; by = 'extension' } -Compress
+        $contractGroupResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $contractGroupLine
+        $contractGroups = Read-Json -Text $contractGroupResponse -Context 'contract live count by extension'
+        Assert-True ($null -eq $contractGroups.PSObject.Properties['error']) "Contract live groups returned an error: $contractGroupResponse"
+        Assert-True ($contractGroups.complete -eq $true) 'Contract live groups reported an incomplete scan.'
+        Assert-True ([int]$contractGroups.group_count -eq 3) "Contract live groups expected 3 groups, got $($contractGroups.group_count)."
+        Assert-True ((@($contractGroups.columns) -join ',') -ceq 'extension,files') "Unexpected contract live group columns: $(@($contractGroups.columns) -join ',')"
+        $contractEncodedRows = @(@($contractGroups.rows) | ForEach-Object { $row = $_; '{0}={1}' -f $row[0], [int]$row[1] } | Sort-Object) -join ','
+        Assert-True ($contractEncodedRows -ceq 'log=1,md=1,txt=2') "Unexpected contract live group rows: $contractEncodedRows"
+
+        $unionGroupLine = ConvertTo-Json -InputObject @{ result = 'count'; where = @($monthlyQuery, $monthlyQuery, $quarterlyQuery); by = 'extension' } -Compress
+        $unionGroupResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $unionGroupLine
+        $unionGroups = Read-Json -Text $unionGroupResponse -Context 'contract live deduplicated union groups'
+        Assert-True ($null -eq $unionGroups.PSObject.Properties['error']) "Contract live union groups returned an error: $unionGroupResponse"
+        Assert-True ($unionGroups.complete -eq $true) 'Contract live union groups reported an incomplete scan.'
+        Assert-True ([int]$unionGroups.group_count -eq 2) "Contract live union groups expected 2 groups, got $($unionGroups.group_count)."
+        $unionEncodedRows = @(@($unionGroups.rows) | ForEach-Object { $row = $_; '{0}={1}' -f $row[0], [int]$row[1] } | Sort-Object) -join ','
+        Assert-True ($unionEncodedRows -ceq 'log=1,txt=2') "Unexpected contract live union group rows: $unionEncodedRows"
+
+        $baseTotalLine = ConvertTo-Json -InputObject @{ result = 'total'; where = $baseQuery } -Compress
+        $baseTotalResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $baseTotalLine
+        $baseTotalDoc = Read-Json -Text $baseTotalResponse -Context 'contract live total baseline'
+        Assert-True ($null -eq $baseTotalDoc.PSObject.Properties['error']) "Contract live total baseline returned an error: $baseTotalResponse"
+        Assert-True ($baseTotalDoc.complete -eq $true -and [int]$baseTotalDoc.files -eq 4) "Contract live total baseline unexpected: $baseTotalResponse"
+        $monthlyTotalLine = ConvertTo-Json -InputObject @{ result = 'total'; where = $monthlyQuery } -Compress
+        $monthlyTotalResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $monthlyTotalLine
+        $monthlyTotalDoc = Read-Json -Text $monthlyTotalResponse -Context 'contract live monthly total baseline'
+        Assert-True ($null -eq $monthlyTotalDoc.PSObject.Properties['error']) "Contract live monthly total baseline returned an error: $monthlyTotalResponse"
+        Assert-True ($monthlyTotalDoc.complete -eq $true -and [int]$monthlyTotalDoc.files -eq 2) "Contract live monthly total baseline unexpected: $monthlyTotalResponse"
+
+        $compareLine = ConvertTo-Json -InputObject @{ result = 'compare'; where = @($baseQuery, $monthlyQuery, $baseQuery) } -Compress
+        $compareResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $compareLine
+        $compareItems = @(Read-Json -Text $compareResponse -Context 'contract live compare')
+        Assert-True ($compareItems.Count -eq 3) "Contract live compare expected 3 items, got $($compareItems.Count)."
+        Assert-SummaryEquivalent -Expected $baseTotalDoc -Actual $compareItems[0] -Context 'contract compare item 0'
+        Assert-SummaryEquivalent -Expected $monthlyTotalDoc -Actual $compareItems[1] -Context 'contract compare item 1'
+        Assert-SummaryEquivalent -Expected $baseTotalDoc -Actual $compareItems[2] -Context 'contract compare duplicate item'
+
+        $compareDuplicateLine = ConvertTo-Json -InputObject @{ result = 'compare'; where = @($baseQuery, $baseQuery) } -Compress
+        $compareDuplicateResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $compareDuplicateLine
+        $compareDuplicateItems = @(Read-Json -Text $compareDuplicateResponse -Context 'contract live compare duplicate branches')
+        Assert-True ($compareDuplicateItems.Count -eq 2) "Contract live compare duplicate branches expected 2 items, got $($compareDuplicateItems.Count)."
+        Assert-SummaryEquivalent -Expected $baseTotalDoc -Actual $compareDuplicateItems[0] -Context 'contract compare duplicate branch item 0'
+        Assert-SummaryEquivalent -Expected $baseTotalDoc -Actual $compareDuplicateItems[1] -Context 'contract compare duplicate branch item 1'
+
+        $pageYearLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; name_year = 2024; limit = 1; offset = 0; scan_limit = 4 } -Compress
+        $firstPageRaw = Send-WorkerLine -Worker $contractLiveWorker -Line $pageYearLine
+        $firstPage = Read-Json -Text $firstPageRaw -Context 'contract live year page first'
+        Assert-True ($null -eq $firstPage.PSObject.Properties['error']) "Contract live year page first returned an error: $firstPageRaw"
+        $pageFieldNames = @($firstPage.PSObject.Properties.Name | Sort-Object) -join ','
+        Assert-True ($pageFieldNames -ceq 'has_more,items,limit,matched,next_offset,offset,returned') "Contract live page fields: $pageFieldNames"
+        Assert-True ([int]$firstPage.matched -eq 2) "Contract live year page matched: expected 2, got $($firstPage.matched)"
+        Assert-True ([int]$firstPage.returned -eq 1) "Contract live year page returned: expected 1, got $($firstPage.returned)"
+        Assert-True ([int]$firstPage.limit -eq 1 -and [int]$firstPage.offset -eq 0) 'Contract live year page did not preserve limit and offset.'
+        Assert-True ($firstPage.has_more -eq $true -and $null -ne $firstPage.next_offset -and [int]$firstPage.next_offset -eq 1) 'Contract live year page expected has_more=true and next_offset=1.'
+        $firstItems = @($firstPage.items)
+        Assert-True ($firstItems.Count -eq 1 -and $firstItems[0] -is [string] -and -not $firstItems[0].EndsWith('\') -and $firstItems[0].Contains($yearMarker)) 'Contract live year page returned an unexpected item.'
+
+        $lastPageLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; name_year = 2024; limit = 1; offset = 1; scan_limit = 4 } -Compress
+        $lastPageRaw = Send-WorkerLine -Worker $contractLiveWorker -Line $lastPageLine
+        $lastPage = Read-Json -Text $lastPageRaw -Context 'contract live year page last'
+        Assert-True ($null -eq $lastPage.PSObject.Properties['error']) "Contract live year last page returned an error: $lastPageRaw"
+        Assert-True ([int]$lastPage.matched -eq 2 -and [int]$lastPage.returned -eq 1) "Contract live year last page unexpected counts: $($lastPage.matched)/$($lastPage.returned)"
+        Assert-True ([int]$lastPage.offset -eq 1 -and [int]$lastPage.limit -eq 1) 'Contract live year last page did not preserve limit and offset.'
+        Assert-True ($lastPage.has_more -eq $false -and $null -eq $lastPage.next_offset) 'Contract live year last page expected has_more=false and null next_offset.'
+        $lastItems = @($lastPage.items)
+        Assert-True ($lastItems.Count -eq 1 -and $lastItems[0] -is [string] -and -not $lastItems[0].EndsWith('\')) 'Contract live year last page returned an unexpected item.'
+
+        $pastPageLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; name_year = 2024; limit = 1; offset = 2; scan_limit = 4 } -Compress
+        $pastPageRaw = Send-WorkerLine -Worker $contractLiveWorker -Line $pastPageLine
+        $pastPage = Read-Json -Text $pastPageRaw -Context 'contract live year page past last'
+        Assert-True ($null -eq $pastPage.PSObject.Properties['error']) "Contract live year past-last page returned an error: $pastPageRaw"
+        Assert-True ([int]$pastPage.matched -eq 2) "Contract live year past-last page matched: expected 2, got $($pastPage.matched)"
+        Assert-True ([int]$pastPage.returned -eq 0 -and @($pastPage.items).Count -eq 0) 'Contract live year past-last page should return no items.'
+        Assert-True ($pastPage.has_more -eq $false -and $null -eq $pastPage.next_offset) 'Contract live year past-last page expected has_more=false and null next_offset.'
+
+        $fullPageLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; name_year = 2024; scan_limit = 4 } -Compress
+        $fullPageRaw = Send-WorkerLine -Worker $contractLiveWorker -Line $fullPageLine
+        $fullPage = Read-Json -Text $fullPageRaw -Context 'contract live year page defaults'
+        Assert-True ($null -eq $fullPage.PSObject.Properties['error']) "Contract live year default page returned an error: $fullPageRaw"
+        Assert-True ([int]$fullPage.matched -eq 2 -and [int]$fullPage.returned -eq 2) "Contract live year default page unexpected counts: $($fullPage.matched)/$($fullPage.returned)"
+        Assert-True ([int]$fullPage.limit -eq 50 -and [int]$fullPage.offset -eq 0) "Contract live year default page expected limit 50 and offset 0, got $($fullPage.limit)/$($fullPage.offset)"
+        Assert-True ($fullPage.has_more -eq $false -and $null -eq $fullPage.next_offset) 'Contract live year default page expected has_more=false and null next_offset.'
+        Assert-True (@($fullPage.items).Count -eq 2) "Contract live year default page items: expected 2, got $(@($fullPage.items).Count)"
+
+        $basePageLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $baseQuery; limit = 2; offset = 2 } -Compress
+        $basePageRaw = Send-WorkerLine -Worker $contractLiveWorker -Line $basePageLine
+        $basePage = Read-Json -Text $basePageRaw -Context 'contract live page without year filter'
+        Assert-True ($null -eq $basePage.PSObject.Properties['error']) "Contract live unfiltered page returned an error: $basePageRaw"
+        Assert-True ([int]$basePage.matched -eq 4) "Contract live unfiltered page matched: expected 4, got $($basePage.matched)"
+        Assert-True ([int]$basePage.returned -eq 2 -and @($basePage.items).Count -eq 2) 'Contract live unfiltered page should return 2 items.'
+        Assert-True ($basePage.has_more -eq $false -and $null -eq $basePage.next_offset) 'Contract live unfiltered last page expected has_more=false and null next_offset.'
+
+        $pageScanFailLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; name_year = 2024; limit = 1; offset = 0; scan_limit = 3 } -Compress
+        $pageScanFailResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $pageScanFailLine
+        Assert-ApiError -Text $pageScanFailResponse -ExpectedCode 'SCAN_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'contract live year page scan_limit fail closed'
+        $pageScanRecoveryRaw = Send-WorkerLine -Worker $contractLiveWorker -Line $pageYearLine
+        Assert-True ($pageScanRecoveryRaw -ceq $firstPageRaw) "Contract worker did not recover after SCAN_LIMIT_EXCEEDED: expected $firstPageRaw, got $pageScanRecoveryRaw"
+
+        $firstPageBytes = $script:Utf8.GetByteCount($firstPageRaw)
+        Assert-True ($firstPageBytes -ge 128) "Contract live page baseline is too small for max_bytes checks: $firstPageBytes"
+        $pageBudgetOkLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; name_year = 2024; limit = 1; offset = 0; scan_limit = 4; max_bytes = ($firstPageBytes + 1) } -Compress
+        $pageBudgetOkResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $pageBudgetOkLine
+        Assert-True ($pageBudgetOkResponse -ceq $firstPageRaw) "Contract live page whole-row budget differed: expected $firstPageRaw, got $pageBudgetOkResponse"
+        $pageBudgetFailLine = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; name_year = 2024; limit = 1; offset = 0; scan_limit = 4; max_bytes = $firstPageBytes } -Compress
+        $pageBudgetFailResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $pageBudgetFailLine
+        Assert-ApiError -Text $pageBudgetFailResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'contract live page max_bytes'
+        $pageBudgetRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $pageYearLine
+        Assert-True ($pageBudgetRecovery -ceq $firstPageRaw) "Contract worker did not recover after page OUTPUT_LIMIT: expected $firstPageRaw, got $pageBudgetRecovery"
+
+        $compareBytes = $script:Utf8.GetByteCount($compareResponse)
+        $compareBudgetFailLine = ConvertTo-Json -InputObject @{ result = 'compare'; where = @($baseQuery, $monthlyQuery, $baseQuery); max_bytes = $compareBytes } -Compress
+        $compareBudgetFailResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $compareBudgetFailLine
+        Assert-ApiError -Text $compareBudgetFailResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'contract live compare max_bytes'
+        $compareBudgetRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $compareLine
+        Assert-True ($compareBudgetRecovery -ceq $compareResponse) "Contract worker did not recover after compare OUTPUT_LIMIT: expected $compareResponse, got $compareBudgetRecovery"
+
+        $legacyContractLine = ConvertTo-Json -InputObject @{ result = 'count'; where = $baseQuery } -Compress
+        $legacyContractResponse = Send-WorkerLine -Worker $liveWorker -Line $legacyContractLine
+        Assert-ApiError -Text $legacyContractResponse -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context 'legacy worker rejects contract request'
+        $legacyRecoveryResponse = Send-WorkerLine -Worker $liveWorker -Line $countLine
+        $legacyRecoveredCount = Read-Count -Text $legacyRecoveryResponse -Context 'legacy worker recovery after contract request'
+        Assert-True ($legacyRecoveredCount -eq 4) "Legacy worker did not recover after contract request: $legacyRecoveredCount"
     } catch {
         $liveFailure = $_
     } finally {
+        if ($null -ne $contractLiveWorker) {
+            foreach ($issue in @(Complete-Worker -Worker $contractLiveWorker)) {
+                $cleanupIssues.Add($issue)
+            }
+        }
         if ($null -ne $guidedNormalizedLiveWorker) {
             foreach ($issue in @(Complete-Worker -Worker $guidedNormalizedLiveWorker)) {
                 $cleanupIssues.Add($issue)

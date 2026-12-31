@@ -9,7 +9,7 @@
 typedef struct {
     wchar_t *query;
     uint32_t limit, offset, sort;
-    bool descending, count_only, include_meta;
+    bool descending, count_only, include_meta, report_matched;
     bool aggregate;
     uint32_t group_by, top, rank, group_limit, scan_limit;
     uint32_t intent, max_bytes;
@@ -74,6 +74,9 @@ static inline bool matches_year(const Request *r, unsigned year)
     return r->year_set_exclude ? !r->year_set[index] : r->year_set[index];
 }
 
+bool uint_range(yyjson_val *value, uint32_t low, uint32_t high, uint32_t *out);
+bool validate_condition(yyjson_val *value, bool scalar, Error *err);
+bool parse_contract(yyjson_val *obj, Request *req, Error *err);
 bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize,
                    bool guided);
 bool run_query(const Request *req, const wchar_t *instance, yyjson_mut_doc *doc, Error *err);

@@ -1,8 +1,90 @@
 # PathLilt 原生入口
 
-`0.6.0-rc.7` 是面向 Windows x64 的 C17 发布候选版，只支持当前正在运行的 Everything 1.5，通过 SDK3 命名管道访问指定实例的当前索引。它不适用于其他操作系统或架构、Everything 1.4、离线索引或未运行实例；不递归磁盘，也不维护独立索引。除 RC2 引入、RC3 扩展的年份过滤在本地判定文件名年份外，查询表达式与排序均由 Everything 执行。
+PathLilt 是面向 Windows x64 的 C17 原生实现，只支持当前正在运行的 Everything 1.5，通过 SDK3 命名管道访问指定实例的当前索引。它不适用于其他操作系统或架构、Everything 1.4、离线索引或未运行实例；不递归磁盘，也不维护独立索引。年份过滤在本地判定文件名年份，其余查询表达式与排序均由 Everything 执行。原生 Skill 见 [pathlilt/SKILL.md](../pathlilt/SKILL.md)。
 
-`0.6.0-rc.7` 更新版本字符串，并新增仅用于 JSONL Worker 的启动选项 `--guided`。该选项可与 `--instance NAME`、`--normalize` 同用：仅在引导模式下，显式 `intent` 为 `top` 时禁止 `group_by`，新增必须提供 `group_by` 的 `top_each`，显式 `summary` 的 `query` 可为 2..8 个字符串的数组。默认 Worker、普通 CLI、旧请求、RC6 的 `--normalize` 以及规范 Schema 均不变。所有查询的必填 `query` 不变。原生 Skill 见 [pathlilt/SKILL.md](../pathlilt/SKILL.md)。
+兼容接口见下文“命令与参数”。
+
+## 结果契约 Worker（`--worker --contract`）
+
+`pathlilt.exe [--instance NAME] --worker --contract` 是独立于旧入口的实验性结果契约 Worker，请求格式与旧 JSONL Worker 完全不通用。启动规则：
+
+- `--contract` 必须与 `--worker` 同用，且不能与 `--normalize`、`--guided` 同用；单独使用 `--contract`、`--worker --contract --normalize`、`--worker --contract --guided` 等都返回单行 `INVALID_ARGUMENT`、退出码 3。
+- Worker 启动命令行只接受 `--worker`、`--instance NAME`、`--normalize`、`--guided`、`--contract`；出现其他选项（含 `--query`、`--max-bytes`、`--include-meta`、`--help`、`--version`）或重复选项时同样返回单行 `INVALID_ARGUMENT`。`--help`、`--version` 仍仅可单独使用。
+- `--instance NAME` 省略时连接默认实例；指定实例不可用返回 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`，不回退默认实例。实例名须非空、无控制字符、不含 `/` 与 `\` 且不全为空白。
+- 标准输入是 UTF-8 JSONL，每行一个 JSON 对象请求；标准输出为 UTF-8，每行一条结果，某行出错只输出该行错误对象并继续处理后续行。每行按不含 LF 的字节数最多 `65536`；超长、含 NUL 字节、不是合法 UTF-8 JSON 对象（空行也不例外）均返回 `INVALID_ARGUMENT`。输入末尾的单个换行只结束最后一个请求，不产生额外请求。
+
+### 字段白名单
+
+契约请求与旧 Worker 字段不通用：旧字段名 `query`、`intent`、`group_by`、`group_limit`、`sort`、`descending`、`include_meta`、`aggregate`、`count_only`、`rank` 在这里都不是已知字段。整行只允许下面 13 个小写字段；未知字段、大小写不符、重复 JSON 键（即使值相同）、类型不符或越界一律 `INVALID_ARGUMENT`。整个请求在连接 Everything 之前完成校验，因此非法请求即使目标实例不可用也先得到 `INVALID_ARGUMENT`，合法请求才会得到 `EVERYTHING_NOT_RUNNING`。
+
+| 字段 | 类型与约束 | 出现位置 |
+|---|---|---|
+| `result` | 必填字符串，只取 `count`、`total`、`top`、`paths`、`page`、`compare`，小写精确匹配 | 全部 |
+| `where` | `compare` 必填 2..8 个字符串的数组；其余 `result` 为字符串或 2..8 个字符串的数组，空字符串标量等同 `"*"`，语义与语法子集见下文 | 全部 |
+| `by` | 分组维度字符串，见下文；省略不分组 | 仅 `count`、`total`、`top` |
+| `n` | 必填 JSON 整数 `1..50` | 仅 `top` |
+| `order` | `largest`、`smallest`、`latest`、`oldest`，默认 `largest` | 仅 `top` |
+| `limit` | JSON 整数 `1..50000`，默认 `50` | 仅 `paths`、`page` |
+| `offset` | JSON 整数 `0..2147483647`，默认 `0`，且 `offset+limit<=2147483647` | 仅 `paths`、`page` |
+| `name_year` | JSON 整数 `1900..2099`，只命中该文件名年份的文件 | 全部（四选至多一） |
+| `name_year_missing` | JSON 布尔 `true`，只命中文件名无年份的文件；写 `false` 拒绝 | 全部（四选至多一） |
+| `name_year_in` | 数组，1..201 个互不相同的整数 `1900..2099` 或 `null` | 全部（四选至多一） |
+| `name_year_not_in` | 同上；集合不含 `null` 时保留无年份文件 | 全部（四选至多一） |
+| `max_bytes` | JSON 整数 `128..16777216`，省略不限 | 全部 |
+| `scan_limit` | JSON 整数 `1..250000`，默认 `100000`；位置限制见下 | 按 `result` 而定 |
+
+- 字段放在不接受它的 `result` 上一律拒绝，即使值等于默认值：`count` 不得带 `limit`、`offset`、`n`、`order`；`total` 不得带 `n`、`order`、`limit`、`offset`；`paths`、`page` 不得带 `by`、`n`、`order`；`compare` 不得带 `by`、`n`、`order`、`limit`、`offset`。`limit:50`、`offset:0` 也算显式给出。
+- `scan_limit` 在 `total`、`top`、`compare` 以及带 `by` 的 `count`/`top` 中始终可用；在无 `by` 的 `count` 与 `paths`、`page` 中仅当同时给出某个年份字段时才可用，否则按未允许字段拒绝。
+- 类型严格：数字不接受字符串、`null`、布尔、`1.0`、`1e3` 等整值浮点或负数；布尔字段不接受 `0`、`1`、`"true"`；`by`、`order`、`result` 必须是字符串，`by` 不接受数组。`name_year_in`、`name_year_not_in` 的元素重复、空数组、超过 201 项或范围外整数均拒绝。
+- 契约入口没有 `sort`、`descending`、`include_meta`、`group_limit`、`rank`：`paths`、`page` 固定按名称升序；分组结果固定按默认 `group_limit` 即 50 行截断；排序选项叫 `order`。
+- `by` 取值与分组语义同下文“分组维度与缺失值”：小写、逗号分隔、无空格、无空段、无重复，从 `extension`、`directory`、`year`、`size_bucket`、`name_year` 中任取不重复组合；输出列与组键比较顺序固定为 `extension`、`directory`、`year`、`size_bucket`、`name_year`。
+- 四个年份字段是顶层筛选参数，语义同下文年份过滤各章：四选至多一、仅命中文件、先取回含目录的候选再本地过滤、候选超过 `scan_limit` 返回 `SCAN_LIMIT_EXCEEDED`；它们不能写进 `where` 当查询函数（勿写 `name_year:2024`）。
+
+### `where` 与语法子集
+
+- `where` 为字符串或 2..8 个字符串的数组；字符串标量 `where:""` 合法且等同 `"*"`。数组项不能是空字符串。每个字符串必须非空白、合法 UTF-8、无控制字符（U+0000..U+001F 与 U+007F..U+009F）；只含 Unicode 空白（含 U+3000 与 U+FEFF）时视为空白并拒绝。
+- 本地子集只检查结构：`"` 成对切换引号状态（不做反斜杠转义），引号内不再检查其余规则；引号未配对拒绝。引号外，`size:<` 与 `size:>`（`size` 大小写不敏感，且前一个字符不能是 ASCII 字母、数字、`_` 或 `:`）视作大小比较符，不算尖括号；其余 `<`、`>` 按尖括号配对，多余的 `>` 与未闭合的 `<` 均拒绝。引号外且尖括号深度为 0 的裸 `|` 拒绝，OR 必须写在 `<...>` 内。例：`size:>1kb`、`<size:>1kb|size:<1mb>` 接受，`<size:>1kb`、`ext:txt|ext:pdf`、`<ext:txt>|ext:pdf`、`<甲`、`甲>`、`"甲` 拒绝。
+- 子集不校验 Everything 语义：字段名、通配符、正则等仍由目标索引解释；通过检查后原样传给 Everything。
+- `result` 不是 `compare` 且 `where` 为数组时按 union 求值：逐项校验，去掉完全相同的字符串（按 UTF-8 字节比较），只剩一项就直接使用，否则合成为 `<<项1>|<项2>|...>`。结果是一次 union 查询的结果集（去重后的并集），不是各项结果之和。例如 `[S1,S2]` 等价于 `<<S1>|<S2>>`，`[S1,S1]` 等价于 `S1`。
+- `result` 为 `compare` 时 `where` 必须是 2..8 项数组（标量 `where` 拒绝），每项作为独立汇总查询执行，输出为顶层 JSON 数组，长度与顺序同请求，重复项保留为独立位置；同一字符串在同行内只读取一次并复用，去重限于同一行、区分大小写、不裁剪空白，不跨行，也不构成同一时点快照。
+
+### 结果形状
+
+| `result` | 响应形状 | 说明 |
+|---|---|---|
+| `count` | JSON 整数 | 全部命中数，不受 `scan_limit` 截断；未带年份字段时含目录，带年份字段时为过滤后的文件数 |
+| `count` + `by` | 分组精简对象 | `complete`、仅不完整时 `matched`/`scanned`、`group_count`、`groups_truncated`、`columns`（选中维度 + `files`）、`rows` |
+| `total` | 汇总精简对象 | `complete`、仅不完整时 `matched`/`scanned`，及 `files`、`folders`、`total_size_bytes`、`unknown_size` |
+| `total` + `by` | 分组精简对象 | `columns` 为选中维度 + `files`、`total_size_bytes`、`unknown_size` |
+| `top` | 排名精简对象 | `complete`、仅不完整时 `matched`/`scanned`，及顶层 `paths`（排名顺序路径数组，可短于 `n`） |
+| `top` + `by` | 分组精简对象 | `columns` 为选中维度 + `files`、`paths`；每行 `files` 是该组全部已扫描文件数，`paths` 是该组按 `order` 取前 `n` 条 |
+| `paths` | 路径字符串数组 | 无元数据，固定名称升序；目录命中以 `\` 结尾；带年份字段时只含文件 |
+| `page` | 分页对象 | `items`、`matched`、`returned`、`limit`、`offset`、`has_more`、`next_offset` |
+| `compare` | 汇总对象数组 | 与请求等长且同序，每项与无 `by` 的 `total` 同形，`complete` 按项独立给出 |
+
+- 排名沿用旧聚合语义：`order` 为 `largest`/`smallest` 时排除大小未知的文件，为 `latest`/`oldest` 时排除修改时间未知的文件；未参与排名的文件仍计入组 `files`、`total_size_bytes` 或 `unknown_size`；同属性按 UTF-16 路径升序。`total` 的大小合计只含已知大小，`unknown_size` 是缺失大小的文件数。
+- `page` 的 `items` 是本页路径数组，`returned` 是本页条数，`limit`、`offset` 是本次生效值，`has_more` 表示 `offset+returned < matched`，有后续时 `next_offset` 为 `offset+returned`，否则为 `null`。`matched` 是整份命中数：未带年份字段时为 Everything 命中总数且包含目录，即使 `offset` 已越过末尾仍返回真实总数；带年份字段时为本地过滤后的文件总数。空页返回 `items:[]`、`returned:0`、`has_more:false`、`next_offset:null`。
+- 与旧入口对应：`count` 对应 `--intent count`/`--count-only`；带 `by` 的 `count` 对应 `--intent groups`；`total` 对应 `--intent summary`；带 `by` 的 `total` 对应 `--intent sizes`；`top` 对应 `--intent top`；带 `by` 的 `top` 对应引导 Worker 的 `intent=top_each`（默认模式旧 Worker 为带 `group_by` 的 `top`）；`paths` 对应 `--intent paths`；`page` 对应 `--intent paths --include-meta` 加整份命中数 `matched`；`compare` 对应引导模式下数组 `query` 的 `summary`。
+
+### 完整性与限制
+
+- 未带年份字段时：`count`、`paths`、`page` 直接计数或分页全部命中。`total`、`top` 与分组结果仍是聚合语义：一次按 Path 升序最多取 `scan_limit` 项，`matched`、`scanned` 均含目录，仅 `matched==scanned` 时 `complete=true`；`complete=false` 时汇总、分组和排名都只描述已取回子集，且 `matched`、`scanned` 只在这种情况下出现。`group_count` 是扫描范围内全部不同组数；`groups_truncated` 只说明 `rows` 被 50 行默认上限截断，与 `complete` 无关；`paths` 短于 `n` 不表示扫描不完整。
+- 带年份字段时：先完整取回含目录的候选并本地过滤；候选总数超过 `scan_limit` 直接返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`），不输出任何部分结果；未超限时过滤后的集合完整，`complete=true`，目录永不命中，统计、分组与排名只描述过滤后的文件。
+- 能力边界同旧入口：仅 Windows x64 + 运行中的 Everything 1.5 指定实例、只读取该实例当前索引、不递归磁盘、不搜内容、无快照。分组显示行数无法在契约入口调整（固定 50），`top` 最多 50 条，单页 `limit` 最多 50000，`scan_limit` 最高 250000；需要更多分组行时可通过旧入口设置 group_limit（至多 1000），仍有截断时须说明。
+
+### 错误
+
+| 情况 | `error.code` | `error.exit` |
+|---|---|---|
+| 启动选项组合不合法；行超 65536 字节、含 NUL、非法 UTF-8 JSON；字段、类型、范围、重复键、`where` 空白或语法子集不通过；字段不在该 `result` 允许范围 | `INVALID_ARGUMENT` | `3` |
+| 指定实例不可用 | `EVERYTHING_NOT_RUNNING` | `8` |
+| 年份过滤前候选超过 `scan_limit` | `SCAN_LIMIT_EXCEEDED` | `3` |
+| 成功响应超过 `max_bytes` | `OUTPUT_LIMIT` | `3` |
+| 内存或 IPC 失败（如 `OUT_OF_MEMORY`、`EVERYTHING_IPC_ERROR`） | 对应错误码 | `7` |
+
+错误对象为 `{"error":{"code":"...","message":"...","exit":N}}`，`message` 以实际返回为准。`INVALID_ARGUMENT` 校验先于连接；`OUTPUT_LIMIT` 与 `SCAN_LIMIT_EXCEEDED` 都不输出部分结果，Worker 输出该行错误后继续处理后续行。`max_bytes` 只限制成功 JSON 加末尾 LF 的 UTF-8 字节数，不中止校验、扫描或过滤，错误响应不受它约束。
+
+PowerShell 7 的完整输入示例见[查询速查](../pathlilt/references/queries.md)。
 
 ## 命令与参数
 
