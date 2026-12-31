@@ -42,7 +42,7 @@ $pl = (Resolve-Path '.\pathlilt-0.7.0\pathlilt\bin\pathlilt.exe').Path
 
 每页检查匹配总数 `matched` 和本页实际条数 `returned`。若 `has_more` 为真，将 `next_offset` 作为下一次请求的 `offset`。跨页期间索引可能变化，即使总数相同也可能出现成员替换。完整字段与边界见[原生接口说明](native/README.md)，常用写法见[查询速查](pathlilt/references/queries.md)。
 
-在开发版的 `--worker --contract` 中，若只接受完整清单，可以发送 `{"result":"all","where":"file: ext:pdf","limit":100}`。命中不超过 100 条且输出预算充足时返回完整路径数组，超过 100 条只返回 `RESULT_LIMIT_EXCEEDED`。
+在开发版的 `--worker --contract` 中，若只接受一次取回完整清单而不分批，可以发送 `{"result":"all","where":"file: ext:pdf","limit":100}`。`all` 必须显式给出 `limit`（`1..50000`，无默认值），禁止 `offset`（写 `offset:0` 也拒绝），也不能带 `by`、`n`、`order`。成功时返回按名称升序的完整路径数组，无元数据，与未截断的 `paths` 响应逐字节相同。未带年份字段时 `limit` 计入目录命中（目录路径以 `\` 结尾）；带年份字段时先按 `scan_limit` 检查含目录的全部候选，`limit` 只计本地过滤后命中的文件。判定顺序固定为先 `scan_limit`、再实际命中数、最后输出预算：候选超过 `scan_limit` 返回 `SCAN_LIMIT_EXCEEDED`，命中数超过 `limit` 返回 `RESULT_LIMIT_EXCEEDED`（`message` 为 `"matched count exceeds limit"`），成功响应超过 `max_bytes` 返回 `OUTPUT_LIMIT`；三者 `error.exit` 均为 `3`，都不输出部分结果，Worker 输出该行错误后继续处理后续行。需要分批取回或先知道总数时改用 `page`；核对已有清单时可将上次 `matched` 作为 `limit` 复读一次，0.7.0 则用 `page` 一次复读并检查 `has_more=false`、`next_offset=null`。
 
 ## 兼容接口速览
 
