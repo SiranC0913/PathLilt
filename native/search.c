@@ -253,6 +253,31 @@ static yyjson_mut_val *path_result(const Request *req, yyjson_mut_doc *doc,
     return meta;
 }
 
+/* A nonempty array needs two quotes per path, n-1 commas, two brackets and LF.
+   Each backslash adds one escape byte. Other escapes and metadata can only
+   increase this lower bound, so the writer still checks the final length. */
+static bool path_array_over_budget(yyjson_mut_val *items, uint64_t raw_bytes,
+                                   uint32_t max_bytes) {
+    size_t idx, count;
+    yyjson_mut_val *val;
+
+    if (!max_bytes || !items) return false;
+    count = yyjson_mut_arr_size(items);
+    if (!count) return false;
+    uint64_t lower = raw_bytes + 3 * (uint64_t)count + 2;
+    if (lower > max_bytes) return true;
+    if (max_bytes - lower >= raw_bytes) return false;
+    yyjson_mut_arr_foreach(items, idx, count, val) {
+        const char *str = yyjson_mut_get_str(val);
+        size_t len = yyjson_mut_get_len(val);
+        uint32_t escapes = 0;
+        for (size_t i = 0; i < len; ++i) escapes += str[i] == '\\';
+        lower += escapes;
+        if (lower > max_bytes) return true;
+    }
+    return false;
+}
+
 bool run_query(const Request *req, const wchar_t *instance,
                yyjson_mut_doc *doc, Error *err) {
     EVERYTHING3_SEARCH_STATE *state = NULL;
@@ -464,7 +489,8 @@ done:
         fail(err, "EVERYTHING_IPC_ERROR", "could not release search state", 7);
     }
     if (!root) return false;
-    if (buf.over_budget)
+    if (buf.over_budget ||
+        path_array_over_budget(items, buf.path_bytes, req->max_bytes))
         return fail(err, "OUTPUT_LIMIT", "output exceeds max bytes limit", 3);
     yyjson_mut_doc_set_root(doc, root);
     return true;
