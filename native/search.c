@@ -253,6 +253,25 @@ static yyjson_mut_val *path_result(const Request *req, yyjson_mut_doc *doc,
     return meta;
 }
 
+/* Count backslashes with SSE2, reading 16 bytes only when 16 remain. */
+static size_t count_path_backslashes(const char *str, size_t len) {
+    size_t i = 0, total = 0;
+    const __m128i slash = _mm_set1_epi8('\\');
+    const __m128i ones = _mm_set1_epi8(1);
+    const __m128i zero = _mm_setzero_si128();
+
+    while (len - i >= 16) {
+        __m128i chunk = _mm_loadu_si128((const __m128i *)(const void *)(str + i));
+        __m128i bits = _mm_and_si128(_mm_cmpeq_epi8(chunk, slash), ones);
+        __m128i sad = _mm_sad_epu8(bits, zero);
+        total += (size_t)_mm_cvtsi128_si64(sad);
+        total += (size_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(sad, sad));
+        i += 16;
+    }
+    for (; i < len; ++i) total += str[i] == '\\';
+    return total;
+}
+
 /* A nonempty array needs two quotes per path, n-1 commas, two brackets and LF.
    Each backslash adds one escape byte. Other escapes and metadata can only
    increase this lower bound, so the writer still checks the final length. */
@@ -270,8 +289,7 @@ static bool path_array_over_budget(yyjson_mut_val *items, uint64_t raw_bytes,
     yyjson_mut_arr_foreach(items, idx, count, val) {
         const char *str = yyjson_mut_get_str(val);
         size_t len = yyjson_mut_get_len(val);
-        uint32_t escapes = 0;
-        for (size_t i = 0; i < len; ++i) escapes += str[i] == '\\';
+        size_t escapes = count_path_backslashes(str, len);
         lower += escapes;
         if (lower > max_bytes) return true;
     }
