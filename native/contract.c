@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { RESULT_COUNT = 1, RESULT_TOTAL, RESULT_TOP, RESULT_PATHS, RESULT_COMPARE, RESULT_PAGE };
+enum { RESULT_COUNT = 1, RESULT_TOTAL, RESULT_TOP, RESULT_PATHS, RESULT_COMPARE, RESULT_PAGE, RESULT_ALL };
 
 typedef struct {
     const char *name;
@@ -192,6 +192,7 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
     else if (yyjson_equals_str(result_val, "paths")) result = RESULT_PATHS;
     else if (yyjson_equals_str(result_val, "page")) result = RESULT_PAGE;
     else if (yyjson_equals_str(result_val, "compare")) result = RESULT_COMPARE;
+    else if (yyjson_equals_str(result_val, "all")) result = RESULT_ALL;
     else return fail(err, "result is not a supported value");
 
     if (yyjson_is_str(where_val)) {
@@ -264,12 +265,16 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
         if (order_val != NULL)
             return fail(err, "order is only allowed for top");
     }
-    if (result != RESULT_PATHS && result != RESULT_PAGE) {
+    if (result != RESULT_PATHS && result != RESULT_PAGE && result != RESULT_ALL) {
         if (limit_val != NULL)
             return fail(err, "limit is only allowed for paths");
         if (offset_val != NULL)
             return fail(err, "offset is only allowed for paths");
     } else {
+        if (result == RESULT_ALL && limit_val == NULL)
+            return fail(err, "limit is required for all");
+        if (result == RESULT_ALL && offset_val != NULL)
+            return fail(err, "offset is not allowed for all");
         if (limit_val != NULL && !yyjson_is_int(limit_val))
             return fail(err, "limit must be an integer from 1 to 50000");
         if (offset_val != NULL && !yyjson_is_int(offset_val))
@@ -303,6 +308,7 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
         break;
     case RESULT_PAGE:
     case RESULT_PATHS:
+    case RESULT_ALL:
         intent = "paths";
         break;
     default:
@@ -396,6 +402,8 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
     if (ok && result == RESULT_PAGE) {
         req->include_meta = true;
         req->report_matched = true;
+    } else if (ok && result == RESULT_ALL) {
+        req->require_all = true;
     }
 
 done:

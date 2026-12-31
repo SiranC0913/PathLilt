@@ -1,8 +1,10 @@
-# PathLilt 0.7.0
+# PathLilt
 
 PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 命名管道只读查询本机正在运行的 Everything 当前索引。程序不使用 `ES.exe`。
 
 本版适用于 Windows x64 与 Everything 1.5。新增按所需结果选字段的 JSONL 接口，支持计数、合计、分组、排名、逐项比较及带总数的分页。
+
+当前稳定版为 `0.7.0`。本分支源码构建为 `0.8.0-dev`，新增一次读取完整清单的实验选项。
 
 ## 下载与校验
 
@@ -39,6 +41,8 @@ $pl = (Resolve-Path '.\pathlilt-0.7.0\pathlilt\bin\pathlilt.exe').Path
 ~~~
 
 每页检查匹配总数 `matched` 和本页实际条数 `returned`。若 `has_more` 为真，将 `next_offset` 作为下一次请求的 `offset`。跨页期间索引可能变化，即使总数相同也可能出现成员替换。完整字段与边界见[原生接口说明](native/README.md)，常用写法见[查询速查](pathlilt/references/queries.md)。
+
+在开发版的 `--worker --contract` 中，若只接受完整清单，可以发送 `{"result":"all","where":"file: ext:pdf","limit":100}`。命中不超过 100 条且输出预算充足时返回完整路径数组，超过 100 条只返回 `RESULT_LIMIT_EXCEEDED`。
 
 ## 兼容接口速览
 
@@ -125,7 +129,7 @@ pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
 
 PathLilt 无需系统级安装，也无需修改全局 `PATH`。以下步骤以当前分支从源码构建并打包得到的 `outputs\pathlilt` 为例。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
 
-将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.7.0`：
+将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.8.0-dev`：
 
 ```powershell
 $pl = '<pathlilt.exe 实际路径>'
@@ -147,7 +151,7 @@ $pl = '<pathlilt.exe 实际路径>'
 pwsh -NoProfile -File ./smoke-test.ps1
 ```
 
-脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.7.0` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
+脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.8.0-dev` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
 
 ```powershell
 pwsh -NoProfile -File ./smoke-test.ps1 -Live

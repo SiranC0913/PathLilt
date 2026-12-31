@@ -14,28 +14,28 @@
 | `total` | 精简汇总 `files`、`folders`、`total_size_bytes`、`unknown_size`；带 `by` 时另含每组字节 | `by`、`scan_limit` |
 | `top` | 整体排名 `paths`；带 `by` 时为每组 Top `paths` | `n`（必填）、`by`、`order`、`scan_limit` |
 | `paths` | 单页路径数组（无元数据） | `limit`、`offset`；仅在有年份字段时可用 `scan_limit` |
+| `all` | 完整小列表路径数组（无元数据），成功响应与未截断 `paths` 逐字节相同 | 必填 `limit`（`1..50000`，无默认）；禁止 `offset`（写 `0` 也拒绝）；年份与 `scan_limit` 规则同 `paths` |
 | `page` | 带 `matched` 的分页对象 | 同 `paths` |
 | `compare` | 与 `where` 等长的汇总数组，按请求顺序 | `scan_limit`；`where` 必须是 2..8 个字符串的数组 |
 
-- **结果含义**：无 `by` 的 `count` 是全部命中数，未带年份字段时包含目录。`total`、`top` 与分组结果沿用旧聚合语义：始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，此时只统计按 Path 升序取回的最多 `scan_limit` 项。`top` 的 `paths` 可少于 `n`（缺排名属性不参与），同值按 UTF-16 路径升序。`paths`、`page` 固定按名称升序，没有 `sort`、`descending`。分组结果固定按默认 50 行展示且契约入口无法调整，`groups_truncated=true` 时 `rows` 少于 `group_count`，需收窄查询或改用旧入口。
+- **结果含义**：无 `by` 的 `count` 是全部命中数，未带年份字段时包含目录。`total`、`top` 与分组结果沿用旧聚合语义：始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，此时只统计按 Path 升序取回的最多 `scan_limit` 项。`top` 的 `paths` 可少于 `n`（缺排名属性不参与），同值按 UTF-16 路径升序。`paths`、`page`、`all` 固定按名称升序，没有 `sort`、`descending`；`all` 不得带 `by`、`n`、`order`、`offset`。分组结果固定按默认 50 行展示且契约入口无法调整，`groups_truncated=true` 时 `rows` 少于 `group_count`，需收窄查询或改用旧入口。
 - **`page` 与 `matched`**：响应为 `{items, matched, returned, limit, offset, has_more, next_offset}`。`matched` 是整份命中数：未带年份字段时为 Everything 命中总数且包含目录，`offset` 越过末尾时仍给出真实总数；带年份字段时是本地过滤后的文件总数。`has_more` 表示 `offset+returned < matched`，有后续时 `next_offset=offset+returned`，否则为 `null`；空页返回 `items:[]`、`returned:0`、`has_more:false`、`next_offset:null`。
 - **数组 `where`**：非 `compare` 时按 union 求值，去掉完全相同项后只剩一项就直接使用，否则合成为 `<<项1>|<项2>|...>`，是对并集的一次查询，不是各项结果之和。`compare` 逐项执行并返回同长度数组，重复项保留独立位置且同一行内相同字符串只读取一次；任一项失败则整行只返回一个错误对象，不输出部分数组。`where` 为空字符串标量时等同 `"*"`。
-- **分页策略**：逐页发 `page`（`limit` 取 `1..50000`，默认 50），首请求 `offset=0`，之后把 `next_offset` 作为下一次 `offset` 直到 `has_more=false`；总数直接看同一响应的 `matched`，不要额外发 `count` 或改用 `paths` 自行统计。只需一页路径且不需要 `matched` 时用 `paths`。逐页核对偏移、唯一条数与总数。出现断页、重复或总数变化时，从头重查一次，仍异常须报告结果不完整。即使总数相同且路径无重复，索引也可能在翻页时发生等量替换。判空可用 `count` 为 `0`，或 `offset=0` 的 `paths`/`page` 返回空；`offset>0` 的空页只说明越页。
-- **年份与错误**：四个年份字段仍四选至多一、只命中文件，候选按 `scan_limit` fail closed，超过返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`）且无部分结果。请求非法先返回 `INVALID_ARGUMENT`（`error.exit=3`），即使实例不可用；合法请求才连接 Everything，实例不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`）；成功响应超过 `max_bytes` 返回 `OUTPUT_LIMIT`（`error.exit=3`）。每行出错后继续处理后续行。
+- **分页策略**：逐页发 `page`（`limit` 取 `1..50000`，默认 50），首请求 `offset=0`，之后把 `next_offset` 作为下一次 `offset` 直到 `has_more=false`；总数直接看同一响应的 `matched`，不要额外发 `count` 或改用 `paths` 自行统计。只需一页路径且不需要 `matched`、也不要求整份清单时用 `paths`。逐页核对偏移、唯一条数与总数。出现断页、重复或总数变化时，从头重查一次，仍异常须报告结果不完整。即使总数相同且路径无重复，索引也可能在翻页时发生等量替换。
+- **完整清单**（`0.8.0-dev` 起）：若只接受一次取回的全部路径，用 `all` 并明确给出允许的最大条数 `limit`。成功时无需另查 `count`。分批取回或需知道总数时用 `page`。
+- **判空**：可用 `count` 为 `0`，或 `offset=0` 的 `paths`/`page` 返回空（成功的 `all` 返回 `[]` 同样可判空）；`offset>0` 的空页只说明越页，`OUTPUT_LIMIT`、`SCAN_LIMIT_EXCEEDED`、`RESULT_LIMIT_EXCEEDED` 都不能作为空集证据。
+- **年份与错误**：四个年份字段仍四选至多一、只命中文件，候选按 `scan_limit` fail closed，超过返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`）且无部分结果。`all` 的判定顺序固定：先 `scan_limit`，再结果数上限，最后输出预算；命中数（未带年份字段时含目录，带年份字段时为过滤后的文件数）超过 `limit` 只返回 `RESULT_LIMIT_EXCEEDED`，`message` 为 `"matched count exceeds limit"`（`error.exit=3`）且无部分结果；成功响应超过 `max_bytes` 返回 `OUTPUT_LIMIT`（`error.exit=3`）。请求非法先返回 `INVALID_ARGUMENT`（`error.exit=3`），即使实例不可用；合法请求才连接 Everything，实例不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`）。每行出错后继续处理后续行。
 
 ### 小型清单的完整性核对
 
 例如第一次取到 4 个文件，总数为 13。下一页请求前，首批中的一个文件被另一个同位置的文件替换。最终仍可能拿到 13 条互不重复的路径，却保留了已删除的文件。
 
-只在确实需要核对完整清单、允许一次返回全部路径并且预算足够时，使用相同的 `where` 和年份条件重新请求第 0 页。将 `limit` 设为上次的 `matched`（至少 1，至多 50000）。例如原查询为全部 PDF、原总数为 13 时，核对请求可以写成
+若要核对已经分页收集的清单，请先确认允许一次返回全部路径、总数不超过 50000 且预算足够。保留相同的 `where`、年份条件及扫描预算，将 `limit` 设为上次的 `matched`（空集填 1）。下面两种复读请求选一条即可。
 
-~~~json
-{"result":"page","where":"file: ext:pdf","offset":0,"limit":13,"max_bytes":16384}
-~~~
+- 开发版可用 `{"result":"all","where":"file: ext:pdf","limit":13,"max_bytes":16384}`，核对成功返回的数组长度与原总数。
+- 0.7.0 可用 `{"result":"page","where":"file: ext:pdf","offset":0,"limit":13,"max_bytes":16384}`。成功后确认 `has_more=false`、`next_offset=null`，且 `returned`、`matched` 和 `items` 长度都等于原总数。
 
-先确认响应成功、`has_more=false`、`next_offset=null`，且 `returned`、`matched`、当前数组长度与原总数一致。再逐项比较完整路径和顺序。任一不符都应舍弃原清单，最多从头重查一次。即使两次结果一致，也只能说明两次观测相符。
-
-若页长约束、总条数或输出预算不允许单次读全，请说明无法完成这项核对。`OUTPUT_LIMIT` 和 `SCAN_LIMIT_EXCEEDED` 都不能作为空集证据。空集需要首请求成功且 `offset=0`、`matched=returned=0`、`items=[]`。
+再逐项比较完整路径和顺序。任一项不符时，舍弃原清单，最多从头重查一次。两次结果一致只说明两次观测相符。若页长、条数或字节预算不允许一次读全，应说明无法完成核对。
 
 ```powershell
 $requests = @'
@@ -44,13 +44,14 @@ $requests = @'
 {"result":"total","where":"file: \"D:\\Docs\\\" ext:pdf","by":"directory","scan_limit":50000}
 {"result":"top","where":"file: \"D:\\Docs\\\" ext:log","by":"directory","n":2,"order":"largest"}
 {"result":"paths","where":"file: \"D:\\Docs\\\" ext:pdf","limit":50,"offset":0}
+{"result":"all","where":"file: \"D:\\Docs\\\" ext:pdf","limit":50,"max_bytes":16384}
 {"result":"page","where":"file: \"D:\\Docs\\\" ext:pdf","limit":50,"offset":0,"max_bytes":16384}
 {"result":"compare","where":["file: \"D:\\Docs\\\" 华东","file: \"D:\\Docs\\\" 华南"],"max_bytes":16384}
 '@
 $requests | & $pl --instance 'WorkIndex' --worker --contract
 ```
 
-`page` 成功响应字段关系示意（不是实机结果）：`{"items":["D:\\Docs\\a.pdf"],"matched":12,"returned":1,"limit":1,"offset":0,"has_more":true,"next_offset":1}`；`count` 返回整数，`paths` 返回路径数组，`compare` 返回与请求等长的 `total` 形状对象数组。示例目录与名称均为占位，实际查询须说明授权范围、目录尾反斜杠与是否只查文件。PowerShell 7 可直接管道送请求；Windows PowerShell 5.1 下含非 ASCII 的请求应写入 UTF-8 字节流到标准输入，并按 UTF-8 解码输出。
+`page` 成功响应字段关系示意（不是实机结果）：`{"items":["D:\\Docs\\a.pdf"],"matched":12,"returned":1,"limit":1,"offset":0,"has_more":true,"next_offset":1}`；`count` 返回整数，`paths` 与 `all` 返回路径数组（`all` 为完整小列表，仅 0.8.0-dev 源码支持，需必填 `limit` 且禁 `offset`），`compare` 返回与请求等长的 `total` 形状对象数组。示例目录与名称均为占位，实际查询须说明授权范围、目录尾反斜杠与是否只查文件。PowerShell 7 可直接管道送请求；Windows PowerShell 5.1 下含非 ASCII 的请求应写入 UTF-8 字节流到标准输入，并按 UTF-8 解码输出。
 
 ## 查询与路径安全
 
@@ -139,7 +140,7 @@ JSONL Worker 还可用 RC7 启动选项 `--guided`（可与 `--instance NAME`、
 
 ## 预算、错误与示例
 
-`max_bytes` 只计成功 JSON 加末尾 LF 的 UTF-8 字节，错误不计且不受限。超限返回 `OUTPUT_LIMIT`（`error.exit=3`），无部分结果，Worker 后续行继续处理。先调高 `max_bytes`，仍超再减 `limit`、`top` 或 `group_limit`，路径分页可用 `offset`（仅无需前页，禁跳过所需答案）。仅当分页元数据非必需时关闭 `include_meta`。勿降 `scan_limit` 或收窄 `query` 来掩盖超限。年份筛选候选超过上限返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`），可在允许范围内调高 `scan_limit`，仍超则如实报告，不得用部分结果作答。引导模式数组 `summary` 的 `max_bytes` 按整条响应计算，不按单项；任一查询失败时整行只返回一个错误对象，不输出部分数组，Worker 继续处理后续行。其余错误原样报告，不自动重查。将 `$pl` 设为实际可执行路径后：
+`max_bytes` 只计成功 JSON 加末尾 LF 的 UTF-8 字节，错误不计且不受限。超限返回 `OUTPUT_LIMIT`（`error.exit=3`），无部分结果，Worker 后续行继续处理。先调高 `max_bytes`，仍超再减 `limit`、`top` 或 `group_limit`，路径分页可用 `offset`（仅无需前页，禁跳过所需答案）。仅当分页元数据非必需时关闭 `include_meta`。勿降 `scan_limit` 或收窄 `query` 来掩盖超限。年份筛选候选超过上限返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`），可在允许范围内调高 `scan_limit`，仍超则如实报告，不得用部分结果作答。`all` 的命中数超过 `limit` 返回 `RESULT_LIMIT_EXCEEDED`（`message` 为 `"matched count exceeds limit"`，`error.exit=3`），可在 `1..50000` 内调高 `limit` 或改用 `page`，仍不行则报告，不得用部分结果作答；判定顺序为先 `scan_limit`、再结果数 `limit`、最后 `max_bytes`。引导模式数组 `summary` 的 `max_bytes` 按整条响应计算，不按单项；任一查询失败时整行只返回一个错误对象，不输出部分数组，Worker 继续处理后续行。其余错误原样报告，不自动重查。将 `$pl` 设为实际可执行路径后：
 
 ```powershell
 & $pl --query 'file: "D:\Docs\" ext:pdf' --name-year 2024 --intent count --max-bytes 4096 | ConvertFrom-Json
