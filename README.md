@@ -123,7 +123,9 @@ pwsh -NoProfile -File .\native\build.ps1 -Fetch -Zig '<本机 zig.exe 路径>'
 pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
 ```
 
-`-Destination` 必须尚不存在。打包目录包含精简后的 `SKILL.md`、`LICENSE`、`THIRD-PARTY.md`、`licenses\`、`references\queries.md`、`references\request.schema.json`，以及 `bin\pathlilt.exe`。
+`-Destination` 必须指向新目录。脚本核对 `bin/pathlilt.exe --version` 与 `SKILL.md` 的版本，复制和验证全部通过后才创建目标目录。若版本不符，请先重新构建。
+
+打包目录还包含 `LICENSE`、`THIRD-PARTY.md`、`licenses/` 与必需的 `references/queries.md`。源目录中如有 `references/request.schema.json`，脚本也会一并复制。
 
 ### 安装到 Agent
 
