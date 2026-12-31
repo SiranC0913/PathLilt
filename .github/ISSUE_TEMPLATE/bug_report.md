@@ -1,6 +1,6 @@
 ---
 name: 故障报告
-about: 报告 PathLilt 发布候选版的问题
+about: 报告 PathLilt 稳定版的问题
 title: "[故障] "
 labels: bug
 assignees: ""
@@ -50,7 +50,7 @@ assignees: ""
 
 - [ ] 已阅读 README.md 的验证范围与限制
 - [ ] 已运行默认烟测，并记录通过或失败（不要粘贴含敏感信息的原始输出）
-- [ ] 已确认问题可在 `PathLilt 0.7.0-rc.1` 复现
+- [ ] 已确认问题可在 `PathLilt 0.7.0` 复现
 - [ ] 已移除真实路径、账号、主机名、凭据及无关的 Everything 数据
 
 补充说明：

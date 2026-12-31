@@ -1,5 +1,13 @@
 # 更新日志
 
+## 0.7.0
+
+- 新增可选实验接口 `--worker --contract`，支持分项比较、去重合计、分组、排名和分页。
+- `page` 的 `matched` 给出命中总数，旧入口的 `include_meta` 仅提供分页信息。无年份时含目录，带年份时仅统计过滤后的文件。
+- 索引在请求间可变化，无快照。`page` 可能断页、重复或等量替换。按 `next_offset` 续页，异常重查一次，仍异常报告不完整。
+- 默认 Skill 使用引导 Worker，区分文件名年份、修改年份和连续字样。年份集合改为单次迭代，超出扫描上限会返回错误。
+- 示例：`{"result":"page","where":"ext:pdf","limit":50,"offset":0}`。支持范围：Windows x64 与 Everything 1.5。
+
 ## 0.7.0-rc.1（发布候选版）
 
 - 新增 `--worker --contract`，使用 `result` 和 `where` 选择查询。多条件支持并集和分项比较，分组使用 `by`。

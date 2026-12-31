@@ -1,32 +1,41 @@
-# PathLilt 0.7.0-rc.1（发布候选版）
+# PathLilt 0.7.0
 
 PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 命名管道只读查询本机正在运行的 Everything 当前索引。程序不使用 `ES.exe`。
 
 本版适用于 Windows x64 与 Everything 1.5。新增按所需结果选字段的 JSONL 接口，支持计数、合计、分组、排名、逐项比较及带总数的分页。
 
-## 快速试用
+## 下载与校验
 
-先启动已建立索引的 Everything 1.5，按下文构建并打包到 `.\outputs\pathlilt`，再在源码根目录打开 PowerShell 7 运行以下命令。
+从 [v0.7.0 发布页](https://github.com/SiranC0913/PathLilt/releases/tag/v0.7.0) 下载 Windows x64 技能包和 SHA-256 校验文件。在下载目录用 PowerShell 7 校验后解压到新目录。
 
-```powershell
-& .\outputs\pathlilt\bin\pathlilt.exe --version
-& .\outputs\pathlilt\bin\pathlilt.exe --query 'file: ext:pdf' --intent count
-```
+~~~powershell
+$zip = 'PathLilt-0.7.0-skill-win-x64.zip'
+$actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
+$expected = Get-Content -Raw -LiteralPath 'PathLilt-0.7.0-SHA256SUMS.txt' -ErrorAction Stop
+if ($expected.Trim() -ine "$actual  $zip") { throw 'SHA-256 校验失败' }
+if (Test-Path -LiteralPath '.\pathlilt-0.7.0') { throw '解压目录已存在' }
+Expand-Archive -LiteralPath $zip -DestinationPath '.\pathlilt-0.7.0' -ErrorAction Stop
+$pl = (Resolve-Path '.\pathlilt-0.7.0\pathlilt\bin\pathlilt.exe').Path
+& $pl --version
+& $pl --query 'file: ext:pdf' --intent count
+~~~
 
-第二条命令只返回索引中 PDF 的数量。将完整的 `pathlilt` 子目录复制到智能体的技能目录即可安装。已有同名目录时请先备份。
+版本应为 `PathLilt 0.7.0`。计数命令返回索引中 PDF 文件的数量。安装时复制解压出的整个 `pathlilt` 文件夹，先备份已有的同名目录。从源码构建和打包的步骤见下文。
 
-[Skill](pathlilt/SKILL.md) 负责把自然语言转换为查询。比如“练习资料”可以用“练习”作主题词，要求包含“练习资料”四个连续字时则保留原词。CLI 直接接收 Everything 表达式。使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求。该 Schema 本版未变，仍拒绝 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta`，也不包含 `--guided` 专用的 `top_each` 与数组 `query`；预检时应继续按默认严格请求书写，最终以原生校验为准。
+默认 [Skill](pathlilt/SKILL.md) 使用 `--worker --normalize --guided`。未指定年份口径会先询问，明确后再按文件名年份、修改年份或连续字样查询。统计结果取决于查询范围，建议在重要检索中说明目录、文件类型和必须连续出现的词。
 
-## 按结果查询
+使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求。该 Schema 本版未变，仍拒绝 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta`，也不包含 `--guided` 专用的 `top_each` 与数组 `query`；预检时应继续按默认严格请求书写，最终以原生校验为准。
 
-在 PowerShell 7 中，每行提交一条 JSON 请求。下面先统计 PDF 和 DOCX 的并集，再按原顺序分别汇总，最后读取第一页。
+## 按结果查询（实验接口）
+
+可选的 `--worker --contract` 每行接受一条 JSON 请求。以下示例沿用上面的 `$pl`。下面先统计 PDF 和 DOCX 的并集，再按原顺序分别汇总，最后读取第一页。
 
 ~~~powershell
 @(
   '{"result":"count","where":["file: ext:pdf","file: ext:docx"]}'
   '{"result":"compare","where":["file: ext:pdf","file: ext:docx"]}'
   '{"result":"page","where":"file: ext:pdf;docx","limit":10}'
-) | & .\outputs\pathlilt\bin\pathlilt.exe --worker --contract
+) | & $pl --worker --contract
 ~~~
 
 每页检查匹配总数 `matched` 和本页实际条数 `returned`。若 `has_more` 为真，将 `next_offset` 作为下一次请求的 `offset`。跨页期间索引可能变化，即使总数相同也可能出现成员替换。完整字段与边界见[原生接口说明](native/README.md)，常用写法见[查询速查](pathlilt/references/queries.md)。
@@ -116,7 +125,7 @@ pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
 
 PathLilt 无需系统级安装，也无需修改全局 `PATH`。以下步骤以当前分支从源码构建并打包得到的 `outputs\pathlilt` 为例。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
 
-将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.7.0-rc.1`：
+将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.7.0`：
 
 ```powershell
 $pl = '<pathlilt.exe 实际路径>'
@@ -138,7 +147,7 @@ $pl = '<pathlilt.exe 实际路径>'
 pwsh -NoProfile -File ./smoke-test.ps1
 ```
 
-脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.7.0-rc.1` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
+脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.7.0` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
 
 ```powershell
 pwsh -NoProfile -File ./smoke-test.ps1 -Live
