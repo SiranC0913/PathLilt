@@ -151,6 +151,12 @@ JSONL Worker 还可用 RC7 启动选项 `--guided`（可与 `--instance NAME`、
 
 例如，三种格式各命中一份时，两组各有两份，合并后共三份。两组共有的 DOCX 在合计时只算一次。
 
+若两组都要求文件名含“供水”，第一组还要连续出现“夜间停水”，第二组还要连续出现“抢修记录”，用一个数组分别统计两组的份数和字节。保留指定的连续字样，并用空格连接各项条件。同一文件可同时计入两组。
+
+```jsonl
+{"intent":"summary","query":["file: \"D:\\Docs\\\" 夜间停水 供水 ext:pdf;docx","file: \"D:\\Docs\\\" 抢修记录 供水 ext:pdf;docx"],"max_bytes":16384}
+```
+
 ## 预算、错误与示例
 
 `max_bytes` 只计成功 JSON 加末尾 LF 的 UTF-8 字节，错误不计且不受限。超限返回 `OUTPUT_LIMIT`（`error.exit=3`），无部分结果，Worker 后续行继续处理。先调高 `max_bytes`，仍超再减 `limit`、`top` 或 `group_limit`，路径分页可用 `offset`（仅无需前页，禁跳过所需答案）。仅当分页元数据非必需时关闭 `include_meta`。勿降 `scan_limit` 或收窄 `query` 来掩盖超限。年份筛选候选超过上限返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`），可在允许范围内调高 `scan_limit`，仍超则如实报告，不得用部分结果作答。`all` 的命中数超过 `limit` 返回 `RESULT_LIMIT_EXCEEDED`（`message` 为 `"matched count exceeds limit"`，`error.exit=3`），可在 `1..50000` 内调高 `limit` 或改用 `page`，仍不行则报告，不得用部分结果作答；判定顺序为先 `scan_limit`、再结果数 `limit`、最后 `max_bytes`。引导模式数组 `summary` 的 `max_bytes` 按整条响应计算，不按单项；任一查询失败时整行只返回一个错误对象，不输出部分数组，Worker 继续处理后续行。其余错误原样报告，不自动重查。将 `$pl` 设为实际可执行路径后：
