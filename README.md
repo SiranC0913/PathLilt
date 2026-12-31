@@ -4,7 +4,7 @@ PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 �
 
 PathLilt 适用于 Windows x64 与 Everything 1.5。当前稳定版 `0.7.0` 的 JSONL 接口支持计数、合计、分组、排名、逐项比较及带总数的分页。
 
-本分支源码构建为 `0.8.0`。实验接口 `--worker --contract` 新增 `all`，可一次读取完整清单。
+本分支源码构建为 `0.9.0-dev`。实验接口 `--worker --contract` 的 `all` 为 `0.8.0` 新增，可一次读取完整清单。
 
 ## 下载与校验
 
@@ -131,7 +131,7 @@ pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
 
 PathLilt 无需系统级安装，也无需修改全局 `PATH`。以下步骤以当前分支从源码构建并打包得到的 `outputs\pathlilt` 为例。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
 
-将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.8.0`：
+将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.9.0-dev`：
 
 ```powershell
 $pl = '<pathlilt.exe 实际路径>'
@@ -153,7 +153,7 @@ $pl = '<pathlilt.exe 实际路径>'
 pwsh -NoProfile -File ./smoke-test.ps1
 ```
 
-脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.8.0` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
+脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.9.0-dev` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
 
 ```powershell
 pwsh -NoProfile -File ./smoke-test.ps1 -Live

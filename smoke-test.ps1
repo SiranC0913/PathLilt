@@ -269,12 +269,12 @@ function Remove-SmokeSample {
 $versionRun = Invoke-Native -Arguments @('--version')
 Assert-True ($versionRun.ExitCode -eq 0) "Version check exited with $($versionRun.ExitCode): $($versionRun.Stdout)"
 Assert-True ($versionRun.Stderr.Length -eq 0) "Version check wrote stderr: $($versionRun.Stderr)"
-Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.8.0') "Unexpected version: $($versionRun.Stdout.Trim())"
+Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.9.0-dev') "Unexpected version: $($versionRun.Stdout.Trim())"
 
 $helpRun = Invoke-Native -Arguments @('--help')
 Assert-True ($helpRun.ExitCode -eq 0) "Help check exited with $($helpRun.ExitCode)."
 Assert-True ($helpRun.Stderr.Length -eq 0) "Help check wrote stderr: $($helpRun.Stderr)"
-foreach ($token in @('PathLilt 0.8.0', 'Usage:', '--query', '--worker', '--contract', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
+foreach ($token in @('PathLilt 0.9.0-dev', 'Usage:', '--query', '--worker', '--contract', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
     Assert-True ($helpRun.Stdout.Contains($token)) "Help output is missing: $token"
 }
 

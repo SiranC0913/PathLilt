@@ -36,7 +36,7 @@
 pwsh -File ./smoke-test.ps1
 ```
 
-默认烟测检查 `PathLilt 0.8.0` 版本输出、CLI 与 Worker 的离线行为，以及使用无效实例验证的严格/归一化差异和 `--guided` 参数边界。`-Live` 会在本机临时目录创建并清理合成文件与年份样本，再查询本机 Everything 当前索引，并核对 `--worker --normalize`、整体 `top`、`top_each` 与数组 `summary` 的等价基线结果。确认可以访问该索引时运行：
+默认烟测检查 `PathLilt 0.9.0-dev` 版本输出、CLI 与 Worker 的离线行为，以及使用无效实例验证的严格/归一化差异和 `--guided` 参数边界。`-Live` 会在本机临时目录创建并清理合成文件与年份样本，再查询本机 Everything 当前索引，并核对 `--worker --normalize`、整体 `top`、`top_each` 与数组 `summary` 的等价基线结果。确认可以访问该索引时运行：
 
 ```powershell
 pwsh -File ./smoke-test.ps1 -Live

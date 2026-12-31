@@ -1,5 +1,6 @@
 #include "aggregate.h"
 
+#include <emmintrin.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -145,11 +146,74 @@ static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
     return true;
 }
 
+/* Maximum path byte count before directory suffix normalization. */
+#define ASCII_PATH_MAX 511
+
+/* Every byte must be non-zero 7-bit ASCII. SSE2 rejects 16 bytes at a time;
+   the tail stays scalar. */
+static bool ascii_path_bytes_valid(const char *text, size_t length) {
+    size_t index = 0;
+
+    while (length - index >= 16) {
+        __m128i block = _mm_loadu_si128((const __m128i *)(text + index));
+        __m128i zero = _mm_cmpeq_epi8(block, _mm_setzero_si128());
+
+        if (_mm_movemask_epi8(_mm_or_si128(zero, block)) != 0)
+            return false;
+        index += 16;
+    }
+    while (index < length) {
+        unsigned char value = (unsigned char)text[index];
+
+        if (value == 0 || value >= 0x80u) return false;
+        ++index;
+    }
+    return true;
+}
+
+/* Sets *handled after appending the item. An inconclusive read leaves the
+   caller to validate the same result through the wide getter. */
+static bool try_append_ascii_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
+                                  const EVERYTHING3_RESULT_LIST *results,
+                                  SIZE_T index, bool *handled, Error *err) {
+    char buffer[ASCII_PATH_MAX + 2];
+    SIZE_T needed, copied;
+    size_t length;
+
+    needed = Everything3_GetResultFullPathNameUTF8(results, index, NULL, 0);
+    if (needed < 2 || needed > ASCII_PATH_MAX + 1) return true;
+    /* Allow one extra byte so an unexpectedly longer ASCII path cannot look
+       like a successful copy. Mark the expected terminator slot first. */
+    buffer[needed - 1] = '\x01';
+    copied = Everything3_GetResultFullPathNameUTF8(
+        results, index, (EVERYTHING3_UTF8 *)buffer, needed + 1);
+    if (copied != needed - 1 || buffer[needed - 1] != '\0') return true;
+    length = (size_t)copied;
+    if (!ascii_path_bytes_valid(buffer, length)) return true;
+    if (Everything3_IsFolderResult(results, index)) {
+        if (buffer[length - 1] == '/') {
+            buffer[length - 1] = '\\';
+        } else if (buffer[length - 1] != '\\') {
+            buffer[length++] = '\\';
+        }
+    }
+    if (!yyjson_mut_arr_add_strncpy(doc, items, buffer, length))
+        return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+    *handled = true;
+    return true;
+}
+
 static bool append_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
                         const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
                         PathBuffers *buf, uint32_t max_bytes, Error *err) {
     size_t length;
+    bool handled = false;
 
+    /* Only requests without a byte budget try the ASCII path. */
+    if (max_bytes == 0 &&
+        !try_append_ascii_path(doc, items, results, index, &handled, err))
+        return false;
+    if (handled) return true;
     if (!read_result_path(results, index, buf, &length, false, err))
         return false;
     return append_utf8_path(doc, items, buf, length, max_bytes, err);
