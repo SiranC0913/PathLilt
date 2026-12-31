@@ -609,6 +609,8 @@ try {
         [pscustomobject]@{ Name = 'all n field'; Line = '{"result":"all","where":"x","limit":1,"n":1}' }
         [pscustomobject]@{ Name = 'all order field'; Line = '{"result":"all","where":"x","limit":1,"order":"latest"}' }
         [pscustomobject]@{ Name = 'all scan_limit without year'; Line = '{"result":"all","where":"x","limit":1,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'all name_year_in duplicate'; Line = '{"result":"all","where":"x","limit":1,"name_year_in":[2024,2024]}' }
+        [pscustomobject]@{ Name = 'all name_year_in below range'; Line = '{"result":"all","where":"x","limit":1,"name_year_in":[1899]}' }
         [pscustomobject]@{ Name = 'max_bytes non-integer'; Line = '{"result":"count","where":"x","max_bytes":"128"}' }
         [pscustomobject]@{ Name = 'max_bytes below range'; Line = '{"result":"count","where":"x","max_bytes":127}' }
         [pscustomobject]@{ Name = 'max_bytes above range'; Line = '{"result":"count","where":"x","max_bytes":16777217}' }
@@ -1232,6 +1234,18 @@ if ($Live) {
         Assert-ApiError -Text $allBudgetFailResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'contract live all max_bytes'
         $allBudgetRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $allLine
         Assert-True ($allBudgetRecovery -ceq $allResponse) "Contract worker did not recover after all OUTPUT_LIMIT: expected $allResponse, got $allBudgetRecovery"
+
+        $allMissingOverLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; name_year_missing = $true; limit = 3; scan_limit = 4; max_bytes = 128 } -Compress
+        $allMissingOverResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allMissingOverLine
+        Assert-ApiError -Text $allMissingOverResponse -ExpectedCode 'RESULT_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'contract live all missing-year result limit' -ExpectedMessage 'matched count exceeds limit'
+        $allMissingOkLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; name_year_missing = $true; limit = 4; scan_limit = 4; max_bytes = ($allBytes + 1) } -Compress
+        $allMissingOkResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allMissingOkLine
+        Assert-True ($allMissingOkResponse -ceq $allResponse) "Contract live all missing-year whole-row budget differed: expected $allResponse, got $allMissingOkResponse"
+        $allMissingFailLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; name_year_missing = $true; limit = 4; scan_limit = 4; max_bytes = $allBytes } -Compress
+        $allMissingFailResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allMissingFailLine
+        Assert-ApiError -Text $allMissingFailResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'contract live all missing-year max_bytes'
+        $allMissingRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $allMissingOkLine
+        Assert-True ($allMissingRecovery -ceq $allResponse) "Contract worker did not recover after missing-year all OUTPUT_LIMIT: expected $allResponse, got $allMissingRecovery"
 
         $compareBytes = $script:Utf8.GetByteCount($compareResponse)
         $compareBudgetFailLine = ConvertTo-Json -InputObject @{ result = 'compare'; where = @($baseQuery, $monthlyQuery, $baseQuery); max_bytes = $compareBytes } -Compress

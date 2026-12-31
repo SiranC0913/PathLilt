@@ -170,6 +170,15 @@ static wchar_t *wide_slice_copy(const wchar_t *text, size_t length)
     return copy;
 }
 
+bool validate_result_text(const wchar_t *text, size_t length, Error *err)
+{
+    if (wmemchr(text, L'\0', length) != NULL)
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
+    if (!valid_utf16(text, length))
+        return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path");
+    return true;
+}
+
 static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
                               bool name_only, wchar_t *scratch,
                               SIZE_T scratch_capacity, wchar_t **out,
@@ -206,20 +215,16 @@ static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T ind
             buffer = grown;
             target = buffer;
         }
+        /* Non-zero sentinel so a stale NUL cannot fake a successful copy. */
+        target[needed - 1] = L'\x01';
         copied = name_only
             ? Everything3_GetResultNameW(results, index, target, capacity)
             : Everything3_GetResultFullPathNameW(results, index, target, capacity);
-        if (copied >= capacity)
-            continue;
         if (copied != needed - 1 || target[copied] != L'\0')
             continue;
-        if (wmemchr(target, L'\0', (size_t)copied) != NULL) {
+        if (!validate_result_text(target, (size_t)copied, err)) {
             free(buffer);
-            return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
-        }
-        if (!valid_utf16(target, (size_t)copied)) {
-            free(buffer);
-            return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path");
+            return false;
         }
         *out = target;
         *out_length = (size_t)copied;
