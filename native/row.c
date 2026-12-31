@@ -331,16 +331,50 @@ static NameParts locate_name_parts(const wchar_t *path, size_t length, bool name
 }
 
 static bool derive_extension(const wchar_t *path, size_t length,
-                             NameParts parts, wchar_t **out, Error *err)
+                             NameParts parts, wchar_t *scratch,
+                             size_t scratch_count, bool *borrowed,
+                             wchar_t **out, Error *err)
 {
+    const wchar_t *text;
+    size_t text_length;
+    size_t index;
+
+    *out = NULL;
+    *borrowed = false;
     if (parts.body_end == length) {
+        if (scratch != NULL && scratch_count >= 1) {
+            scratch[0] = L'\0';
+            *out = scratch;
+            *borrowed = true;
+            return true;
+        }
         *out = wide_slice_copy(path, 0);
         if (*out == NULL)
             return row_out_of_memory(err);
         return true;
     }
-    return lowercase_wide(path + parts.body_end + 1, length - parts.body_end - 1,
-                          out, err);
+    text = path + parts.body_end + 1;
+    text_length = length - parts.body_end - 1;
+    /* Only short pure-ASCII extensions borrow; anything else keeps the
+       heap path with its existing checks and case mapping. */
+    if (scratch != NULL && text_length < scratch_count) {
+        for (index = 0; index < text_length; ++index) {
+            wchar_t value = text[index];
+
+            if (value == L'\0' || (uint32_t)value > 0x7Fu)
+                break;
+            if (value >= L'A' && value <= L'Z')
+                value += L'a' - L'A';
+            scratch[index] = value;
+        }
+        if (index == text_length) {
+            scratch[text_length] = L'\0';
+            *out = scratch;
+            *borrowed = true;
+            return true;
+        }
+    }
+    return lowercase_wide(text, text_length, out, err);
 }
 
 static bool ascii_digit(wchar_t value)
@@ -445,6 +479,14 @@ static const char *size_bucket(uint64_t size)
 bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
               SIZE_T index, const Request *req, Error *err)
 {
+    return load_row_scratch(row, results, index, req, NULL, 0, err);
+}
+
+bool load_row_scratch(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
+                      SIZE_T index, const Request *req,
+                      wchar_t *extension_scratch,
+                      size_t extension_scratch_count, Error *err)
+{
     AggRow loaded;
     wchar_t name_buffer[128];
     wchar_t *text = NULL;
@@ -488,8 +530,11 @@ bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
     if (need_extension || need_name_year) {
         NameParts parts = locate_name_parts(text, path_length,
                                             text_property == EVERYTHING3_PROPERTY_ID_NAME);
-        if (need_extension && !derive_extension(text, path_length, parts,
-                                                &loaded.extension, err))
+        if (need_extension &&
+            !derive_extension(text, path_length, parts, extension_scratch,
+                              extension_scratch_count,
+                              &loaded.extension_borrowed,
+                              &loaded.extension, err))
             goto failed;
         if (need_name_year)
             loaded.name_year = year_from_body(text, parts);
@@ -512,7 +557,9 @@ void free_row(AggRow *row)
         return;
     free(row->path);
     free(row->directory);
-    free(row->extension);
+    /* Borrowed extension lives in the caller's scratch, not on the heap. */
+    if (!row->extension_borrowed)
+        free(row->extension);
     memset(row, 0, sizeof(*row));
 }
 
