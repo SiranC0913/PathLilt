@@ -6,6 +6,16 @@
 #define EVERYTHING3_USERAPI
 #include "Everything3.h"
 
+/* Keep SDK property selection and row decoding in sync. */
+static inline DWORD aggregate_text_property(const Request *req)
+{
+    if (req->top != 0 || (req->group_by & GROUP_DIR) != 0)
+        return EVERYTHING3_PROPERTY_ID_FULL_PATH;
+    if (has_year_filter(req) || (req->group_by & (GROUP_EXT | GROUP_NAME_YEAR)) != 0)
+        return EVERYTHING3_PROPERTY_ID_NAME;
+    return EVERYTHING3_INVALID_PROPERTY_ID;
+}
+
 typedef struct {
     wchar_t *path, *directory, *extension;
     uint64_t size, modified;
