@@ -1,6 +1,42 @@
 # PathLilt 查询速查
 
-适用独立候选 `0.6.0-rc.7`（Windows x64）。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。默认行为、旧请求、普通查询 CLI 与规范 Schema 不变；RC6 的 `--worker --normalize` 与 RC7 的 `--worker --guided` 只影响下文列明的 Worker 例外与引导规则。未使用名称年份筛选时，原有查询、排序与输出行为不变。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
+适用于 Windows x64 独立构建。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
+
+默认 Skill 使用引导模式。需要分页总数时，可另启下列 Worker。两种入口使用各自的参数。
+
+## 结果契约 Worker（`--worker --contract`）
+
+`& $pl --worker --contract`（可加 `--instance NAME`）是独立于旧入口的实验性 JSONL Worker。`--contract` 必须与 `--worker` 同用，且不能与 `--normalize`、`--guided` 或 `--query`、`--max-bytes`、`--help`、`--version` 等其他选项同用，否则返回单行 `INVALID_ARGUMENT`（`error.exit=3`）。每行只接受新字段 `result`、`where`、`by`、`n`、`order`、`limit`、`offset`、四个年份字段、`max_bytes`、`scan_limit`；旧字段 `query`、`intent`、`group_by`、`rank` 等一律按未知字段拒绝。完整白名单、类型约束、`where` 语法子集与错误见 `native/README.md` 的“结果契约 Worker”。
+
+| `result` | 返回 | 可用专用字段（另加年份字段与 `max_bytes`） |
+|---|---|---|
+| `count` | 整数命中数；带 `by` 时为每组 `files` 的分组对象 | `by`；无 `by` 且无年份字段时不可用 `scan_limit` |
+| `total` | 精简汇总 `files`、`folders`、`total_size_bytes`、`unknown_size`；带 `by` 时另含每组字节 | `by`、`scan_limit` |
+| `top` | 整体排名 `paths`；带 `by` 时为每组 Top `paths` | `n`（必填）、`by`、`order`、`scan_limit` |
+| `paths` | 单页路径数组（无元数据） | `limit`、`offset`；仅在有年份字段时可用 `scan_limit` |
+| `page` | 带 `matched` 的分页对象 | 同 `paths` |
+| `compare` | 与 `where` 等长的汇总数组，按请求顺序 | `scan_limit`；`where` 必须是 2..8 个字符串的数组 |
+
+- **结果含义**：无 `by` 的 `count` 是全部命中数，未带年份字段时包含目录。`total`、`top` 与分组结果沿用旧聚合语义：始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，此时只统计按 Path 升序取回的最多 `scan_limit` 项。`top` 的 `paths` 可少于 `n`（缺排名属性不参与），同值按 UTF-16 路径升序。`paths`、`page` 固定按名称升序，没有 `sort`、`descending`。分组结果固定按默认 50 行展示且契约入口无法调整，`groups_truncated=true` 时 `rows` 少于 `group_count`，需收窄查询或改用旧入口。
+- **`page` 与 `matched`**：响应为 `{items, matched, returned, limit, offset, has_more, next_offset}`。`matched` 是整份命中数：未带年份字段时为 Everything 命中总数且包含目录，`offset` 越过末尾时仍给出真实总数；带年份字段时是本地过滤后的文件总数。`has_more` 表示 `offset+returned < matched`，有后续时 `next_offset=offset+returned`，否则为 `null`；空页返回 `items:[]`、`returned:0`、`has_more:false`、`next_offset:null`。
+- **数组 `where`**：非 `compare` 时按 union 求值，去掉完全相同项后只剩一项就直接使用，否则合成为 `<<项1>|<项2>|...>`，是对并集的一次查询，不是各项结果之和。`compare` 逐项执行并返回同长度数组，重复项保留独立位置且同一行内相同字符串只读取一次；任一项失败则整行只返回一个错误对象，不输出部分数组。`where` 为空字符串标量时等同 `"*"`。
+- **分页策略**：逐页发 `page`（`limit` 取 `1..50000`，默认 50），首请求 `offset=0`，之后把 `next_offset` 作为下一次 `offset` 直到 `has_more=false`；总数直接看同一响应的 `matched`，不要额外发 `count` 或改用 `paths` 自行统计。只需一页路径且不需要 `matched` 时用 `paths`。逐页核对偏移、唯一条数与总数。出现断页、重复或总数变化时，从头重查一次，仍异常须报告结果不完整。即使总数相同且路径无重复，索引也可能在翻页时发生等量替换。判空可用 `count` 为 `0`，或 `offset=0` 的 `paths`/`page` 返回空；`offset>0` 的空页只说明越页。
+- **年份与错误**：四个年份字段仍四选至多一、只命中文件，候选按 `scan_limit` fail closed，超过返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`）且无部分结果。请求非法先返回 `INVALID_ARGUMENT`（`error.exit=3`），即使实例不可用；合法请求才连接 Everything，实例不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`）；成功响应超过 `max_bytes` 返回 `OUTPUT_LIMIT`（`error.exit=3`）。每行出错后继续处理后续行。
+
+```powershell
+$requests = @'
+{"result":"count","where":"file: \"D:\\Docs\\\" ext:pdf"}
+{"result":"count","where":"file: \"D:\\Docs\\\" ext:pdf","name_year":2024}
+{"result":"total","where":"file: \"D:\\Docs\\\" ext:pdf","by":"directory","scan_limit":50000}
+{"result":"top","where":"file: \"D:\\Docs\\\" ext:log","by":"directory","n":2,"order":"largest"}
+{"result":"paths","where":"file: \"D:\\Docs\\\" ext:pdf","limit":50,"offset":0}
+{"result":"page","where":"file: \"D:\\Docs\\\" ext:pdf","limit":50,"offset":0,"max_bytes":16384}
+{"result":"compare","where":["file: \"D:\\Docs\\\" 华东","file: \"D:\\Docs\\\" 华南"],"max_bytes":16384}
+'@
+$requests | & $pl --instance 'WorkIndex' --worker --contract
+```
+
+`page` 成功响应字段关系示意（不是实机结果）：`{"items":["D:\\Docs\\a.pdf"],"matched":12,"returned":1,"limit":1,"offset":0,"has_more":true,"next_offset":1}`；`count` 返回整数，`paths` 返回路径数组，`compare` 返回与请求等长的 `total` 形状对象数组。示例目录与名称均为占位，实际查询须说明授权范围、目录尾反斜杠与是否只查文件。PowerShell 7 可直接管道送请求；Windows PowerShell 5.1 下含非 ASCII 的请求应写入 UTF-8 字节流到标准输入，并按 UTF-8 解码输出。
 
 ## 查询与路径安全
 

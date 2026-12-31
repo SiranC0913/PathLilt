@@ -124,6 +124,30 @@ static bool append_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
     return append_utf8_path(doc, items, buf, length, err);
 }
 
+/* matched counts the filtered set, even for a page past the last hit.
+   Keep the existing include_meta wire shape for legacy consumers. */
+static yyjson_mut_val *path_result(const Request *req, yyjson_mut_doc *doc,
+                                   yyjson_mut_val *items, uint64_t matched, Error *err) {
+    if (!req->include_meta) return items;
+    uint64_t returned = yyjson_mut_arr_size(items);
+    uint64_t end = (uint64_t)req->offset + returned;
+    bool more = end < matched;
+    yyjson_mut_val *meta = yyjson_mut_obj(doc);
+    if (!meta ||
+        !yyjson_mut_obj_add_val(doc, meta, "items", items) ||
+        (req->report_matched && !yyjson_mut_obj_add_uint(doc, meta, "matched", matched)) ||
+        !yyjson_mut_obj_add_uint(doc, meta, "returned", returned) ||
+        !yyjson_mut_obj_add_uint(doc, meta, "limit", req->limit) ||
+        !yyjson_mut_obj_add_uint(doc, meta, "offset", req->offset) ||
+        !yyjson_mut_obj_add_bool(doc, meta, "has_more", more) ||
+        !(more ? yyjson_mut_obj_add_uint(doc, meta, "next_offset", end)
+               : yyjson_mut_obj_add_null(doc, meta, "next_offset"))) {
+        fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
+        return NULL;
+    }
+    return meta;
+}
+
 bool run_query(const Request *req, const wchar_t *instance,
                yyjson_mut_doc *doc, Error *err) {
     EVERYTHING3_SEARCH_STATE *state = NULL;
@@ -235,8 +259,9 @@ bool run_query(const Request *req, const wchar_t *instance,
             fail(err, "EVERYTHING_IPC_ERROR", "incomplete result viewport", 7);
             goto done;
         }
-    } else if (req->aggregate) {
-        SIZE_T expected = total < take ? total : take;
+    } else if (req->aggregate || req->report_matched) {
+        SIZE_T remaining = total > wanted_offset ? total - wanted_offset : 0;
+        SIZE_T expected = remaining < take ? remaining : take;
         if (viewport != expected) {
             fail(err, "EVERYTHING_IPC_ERROR", "incomplete result viewport", 7);
             goto done;
@@ -250,7 +275,7 @@ bool run_query(const Request *req, const wchar_t *instance,
             goto done;
         }
     } else if (name_year_filter) {
-        uint64_t matched = 0, returned = 0;
+        uint64_t matched = 0;
         uint64_t window_start = req->offset;
         uint64_t window_end = window_start + req->limit;
 
@@ -278,7 +303,6 @@ bool run_query(const Request *req, const wchar_t *instance,
                 matched >= window_start && matched < window_end) {
                 if (!append_utf8_path(doc, items, &buf, path_length, err))
                     goto done;
-                ++returned;
             }
             ++matched;
         }
@@ -288,24 +312,8 @@ bool run_query(const Request *req, const wchar_t *instance,
                 fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
                 goto done;
             }
-        } else if (req->include_meta) {
-            bool more = window_start + returned < matched;
-            yyjson_mut_val *meta = yyjson_mut_obj(doc);
-            if (!meta ||
-                !yyjson_mut_obj_add_val(doc, meta, "items", items) ||
-                !yyjson_mut_obj_add_uint(doc, meta, "returned", returned) ||
-                !yyjson_mut_obj_add_uint(doc, meta, "limit", req->limit) ||
-                !yyjson_mut_obj_add_uint(doc, meta, "offset", req->offset) ||
-                !yyjson_mut_obj_add_bool(doc, meta, "has_more", more) ||
-                !(more ? yyjson_mut_obj_add_uint(doc, meta, "next_offset",
-                                                 window_start + returned)
-                       : yyjson_mut_obj_add_null(doc, meta, "next_offset"))) {
-                fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
-                goto done;
-            }
-            root = meta;
         } else {
-            root = items;
+            root = path_result(req, doc, items, matched, err);
         }
     } else if (req->count_only) {
         root = yyjson_mut_uint(doc, (uint64_t)total);
@@ -321,25 +329,7 @@ bool run_query(const Request *req, const wchar_t *instance,
         }
         for (index = 0; index < viewport; ++index)
             if (!append_path(doc, items, results, index, &buf, err)) goto done;
-        if (req->include_meta) {
-            bool more = (uint64_t)req->offset + viewport < (uint64_t)total;
-            yyjson_mut_val *meta = yyjson_mut_obj(doc);
-            if (!meta ||
-                !yyjson_mut_obj_add_val(doc, meta, "items", items) ||
-                !yyjson_mut_obj_add_uint(doc, meta, "returned", (uint64_t)viewport) ||
-                !yyjson_mut_obj_add_uint(doc, meta, "limit", req->limit) ||
-                !yyjson_mut_obj_add_uint(doc, meta, "offset", req->offset) ||
-                !yyjson_mut_obj_add_bool(doc, meta, "has_more", more) ||
-                !(more ? yyjson_mut_obj_add_uint(doc, meta, "next_offset",
-                                                 (uint64_t)req->offset + viewport)
-                       : yyjson_mut_obj_add_null(doc, meta, "next_offset"))) {
-                fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
-                goto done;
-            }
-            root = meta;
-        } else {
-            root = items;
-        }
+        root = path_result(req, doc, items, (uint64_t)total, err);
     }
 
 done:

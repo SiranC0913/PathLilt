@@ -33,7 +33,7 @@ static bool wide_space(wchar_t c)
         || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029
         || cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF;
 }
-static bool uint_range(yyjson_val *value, uint32_t low, uint32_t high,
+bool uint_range(yyjson_val *value, uint32_t low, uint32_t high,
                        uint32_t *out)
 {
     if (yyjson_is_sint(value)) {
@@ -97,20 +97,27 @@ static bool make_group_by(yyjson_val *value, uint32_t *out, Error *err)
     *out = group_by;
     return true;
 }
-static bool make_query(yyjson_val *value, wchar_t **out, Error *err)
+/* Validate each contract branch before adding union syntax. Otherwise a
+   whitespace-only branch would become nonblank inside angle brackets. */
+static bool decode_query(yyjson_val *value, wchar_t **out, bool scalar, Error *err)
 {
-    if (!yyjson_is_str(value)) return fail(err, "query must be a string");
+    const bool condition = out == NULL;
     const char *text = yyjson_get_str(value);
     size_t len = yyjson_get_len(value);
+    const char *blank = condition ? (scalar ? "where must not be blank"
+                                           : "where conditions must not be blank")
+                                  : "query must not be empty or whitespace";
     wchar_t *wide;
     int count;
     bool visible = false;
-    *out = NULL;
-    if (len == 0)
-        return fail(err, "query must not be empty or whitespace");
+
+    if (!len) {
+        if (condition && scalar) return true;
+        return fail(err, blank);
+    }
     if (len > (size_t)INT_MAX)
         return fail(err, "query is too long");
-    if (memchr(text, '\0', len) != NULL)
+    if (!condition && memchr(text, '\0', len) != NULL)
         return fail(err, "query contains a NUL character");
     wide = (wchar_t *)malloc((len + 1) * sizeof(*wide));
     if (wide == NULL)
@@ -119,25 +126,39 @@ static bool make_query(yyjson_val *value, wchar_t **out, Error *err)
                                 wide, (int)len);
     if (count <= 0) {
         free(wide);
-        return fail(err, "query is not valid UTF-8");
+        return fail(err, condition ? "where is not valid UTF-8" : "query is not valid UTF-8");
     }
     wide[count] = L'\0';
     for (int i = 0; i < count; i++) {
         uint32_t cp = (uint32_t)(uint16_t)wide[i];
         if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) {
             free(wide);
-            return fail(err, "query contains a control character");
+            return fail(err, condition ? "where contains a control character"
+                                       : "query contains a control character");
         }
         if (!wide_space(wide[i]))
             visible = true;
     }
-    if (!visible) {
-        free(wide);
-        return fail(err, "query must not be empty or whitespace");
-    }
-    *out = wide;
-    return true;
+    if (!visible || condition) free(wide);
+    else *out = wide;
+    return visible || fail(err, blank);
 }
+
+bool validate_condition(yyjson_val *value, bool scalar, Error *err)
+{
+    if (!yyjson_is_str(value))
+        return fail(err, scalar ? "where must be a string or an array of 2 to 8 conditions"
+                                : "where conditions must be strings");
+    return decode_query(value, NULL, scalar, err);
+}
+
+static bool make_query(yyjson_val *value, wchar_t **out, Error *err)
+{
+    if (!yyjson_is_str(value)) return fail(err, "query must be a string");
+    *out = NULL;
+    return decode_query(value, out, false, err);
+}
+
 static bool make_year_set(yyjson_val *value, bool *set, bool exclude, Error *err)
 {
     size_t count, index;

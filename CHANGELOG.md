@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.7.0-rc.1（发布候选版）
+
+- 新增 `--worker --contract`，使用 `result` 和 `where` 选择查询。多条件支持并集和分项比较，分组使用 `by`。
+- `result=page` 返回过滤后的总数、当前页路径及续页偏移。索引在请求间可以变化。
+- 扩展离线、真实索引和错误恢复检查。
+
 ## 0.6.0-rc.7（发布候选版）
 
 - 版本标识更新为 `0.6.0-rc.7`。JSONL Worker 新增 `--guided` 启动选项，可与 `--instance`、`--normalize` 同用；普通 CLI、默认 Worker 和既有请求 Schema 不变。

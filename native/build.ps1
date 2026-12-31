@@ -249,8 +249,9 @@ $nativeMain = Join-Path $PSScriptRoot 'main.c'
 $nativeRequest = Join-Path $PSScriptRoot 'request.c'
 $nativeSearch = Join-Path $PSScriptRoot 'search.c'
 $nativeAggregate = Join-Path $PSScriptRoot 'aggregate.c'
+$nativeContract = Join-Path $PSScriptRoot 'contract.c'
 $nativeRow = Join-Path $PSScriptRoot 'row.c'
-foreach ($source in $nativeMain, $nativeRequest, $nativeSearch, $nativeAggregate, $nativeRow) {
+foreach ($source in $nativeMain, $nativeRequest, $nativeSearch, $nativeAggregate, $nativeRow, $nativeContract) {
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing source file: $source" }
 }
 
@@ -266,7 +267,7 @@ if ($LASTEXITCODE -ne 0) { throw "SDK3 compilation failed ($LASTEXITCODE)" }
 & $zigExe cc -target x86_64-windows-gnu -std=c17 -O2 -municode -static `
     -DUNICODE -D_UNICODE -fms-extensions `
     "-I$PSScriptRoot" "-I$sdkBuildInc" "-I$yyjsonDir" `
-    $nativeMain $nativeRequest $nativeSearch $nativeAggregate $nativeRow $yyjsonSource $sdkObject `
+    $nativeMain $nativeRequest $nativeSearch $nativeAggregate $nativeRow $nativeContract $yyjsonSource $sdkObject `
     -lole32 -loleaut32 -s -o $output
 if ($LASTEXITCODE -ne 0) { throw "PathLilt build failed ($LASTEXITCODE)" }
 Clear-PeBuildTimestamp $output
