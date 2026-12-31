@@ -161,7 +161,8 @@ static bool make_query(yyjson_val *value, wchar_t **out, Error *err)
 
 static bool make_year_set(yyjson_val *value, bool *set, bool exclude, Error *err)
 {
-    size_t count, index;
+    size_t count;
+    yyjson_arr_iter iter;
     yyjson_val *item;
 
     if (!yyjson_is_arr(value)) {
@@ -176,10 +177,10 @@ static bool make_year_set(yyjson_val *value, bool *set, bool exclude, Error *err
             : "name_year_in must contain 1 to 201 distinct years or null");
     }
     memset(set, 0, 201 * sizeof(*set));
-    for (index = 0; index < count; ++index) {
+    iter = yyjson_arr_iter_with(value);
+    while ((item = yyjson_arr_iter_next(&iter)) != NULL) {
         uint32_t year, slot;
 
-        item = yyjson_arr_get(value, index);
         if (yyjson_is_null(item)) {
             slot = 200;
         } else if (uint_range(item, 1900, 2099, &year)) {
