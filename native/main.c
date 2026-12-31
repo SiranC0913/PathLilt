@@ -121,18 +121,18 @@ static char *wide_to_utf8(const wchar_t *w) {
 
 static int emit_doc(HANDLE out, yyjson_mut_doc *doc, uint32_t max_bytes, Error *err) {
     size_t len = 0;
-    char *json = yyjson_mut_write(doc, YYJSON_WRITE_NOFLAG, &len);
+    char *json = yyjson_mut_write(doc, YYJSON_WRITE_NEWLINE_AT_END, &len);
     if (!json) {
         set_error(err, "OUT_OF_MEMORY", "failed to encode output JSON", 7);
         emit_error(out, err);
         return 7;
     }
-    if (max_bytes && len >= (size_t)max_bytes) {
+    if (max_bytes && len > (size_t)max_bytes) {
         free(json);
         set_error(err, "OUTPUT_LIMIT", "output exceeds max bytes limit", 3);
         return emit_error(out, err) ? 3 : 7;
     }
-    bool ok = write_all(out, json, len) && write_all(out, "\n", 1);
+    bool ok = write_all(out, json, len);
     free(json);
     return ok ? 0 : 7;
 }
