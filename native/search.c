@@ -8,7 +8,14 @@
 static EVERYTHING3_CLIENT *g_client;
 static wchar_t *g_instance;
 
-typedef struct { wchar_t *wide; size_t wide_cap; char *utf8; size_t utf8_cap; } PathBuffers;
+typedef struct {
+    wchar_t *wide;
+    size_t wide_cap;
+    char *utf8;
+    size_t utf8_cap;
+    uint64_t path_bytes;
+    bool over_budget;
+} PathBuffers;
 
 static bool fail(Error *err, const char *code, const char *message, int exit_code) {
     if (err) { err->code = code; err->message = message; err->exit = exit_code; }
@@ -91,7 +98,8 @@ static bool read_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T inde
 }
 
 static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
-                             PathBuffers *buf, size_t length, Error *err) {
+                             PathBuffers *buf, size_t length, uint32_t max_bytes,
+                             Error *err) {
     size_t utf8_len;
     char *utf8;
     int converted;
@@ -101,6 +109,15 @@ static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
     if (converted <= 0)
         return fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path", 7);
     utf8_len = (size_t)converted;
+    /* Raw path bytes alone can rule out a successful JSON line. Continue
+       validating paths so a later SDK or result limit error takes priority. */
+    if (max_bytes) {
+        buf->path_bytes += utf8_len;
+        if (buf->path_bytes >= max_bytes) {
+            buf->over_budget = true;
+            return true;
+        }
+    }
     if (utf8_len > buf->utf8_cap) {
         utf8 = (char *)realloc(buf->utf8, utf8_len);
         if (!utf8) return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
@@ -116,12 +133,12 @@ static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
 
 static bool append_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
                         const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
-                        PathBuffers *buf, Error *err) {
+                        PathBuffers *buf, uint32_t max_bytes, Error *err) {
     size_t length;
 
     if (!read_result_path(results, index, buf, &length, err))
         return false;
-    return append_utf8_path(doc, items, buf, length, err);
+    return append_utf8_path(doc, items, buf, length, max_bytes, err);
 }
 
 /* matched counts the filtered set, even for a page past the last hit.
@@ -312,7 +329,8 @@ bool run_query(const Request *req, const wchar_t *instance,
             }
             if (!req->count_only &&
                 matched >= window_start && matched < window_end) {
-                if (!append_utf8_path(doc, items, &buf, path_length, err))
+                if (!append_utf8_path(doc, items, &buf, path_length, req->max_bytes,
+                                      err))
                     goto done;
             }
             ++matched;
@@ -339,7 +357,8 @@ bool run_query(const Request *req, const wchar_t *instance,
             goto done;
         }
         for (index = 0; index < viewport; ++index)
-            if (!append_path(doc, items, results, index, &buf, err)) goto done;
+            if (!append_path(doc, items, results, index, &buf, req->max_bytes, err))
+                goto done;
         root = path_result(req, doc, items, (uint64_t)total, err);
     }
 
@@ -355,6 +374,8 @@ done:
         fail(err, "EVERYTHING_IPC_ERROR", "could not release search state", 7);
     }
     if (!root) return false;
+    if (buf.over_budget)
+        return fail(err, "OUTPUT_LIMIT", "output exceeds max bytes limit", 3);
     yyjson_mut_doc_set_root(doc, root);
     return true;
 }
