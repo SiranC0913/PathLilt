@@ -84,11 +84,15 @@ static bool read_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T inde
         if (!wide) return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
         buf->wide = wide; buf->wide_cap = wide_cap;
     }
+    /* The size probe includes the terminator. Require this copy to write it. */
+    buf->wide[needed - 1] = L'\x01';
     length = name_only
-        ? Everything3_GetResultNameW(results, index, buf->wide, needed)
-        : Everything3_GetResultFullPathNameW(results, index, buf->wide, needed);
-    if (!length || length >= needed || buf->wide[length] != L'\0')
+        ? Everything3_GetResultNameW(results, index, buf->wide, wide_cap)
+        : Everything3_GetResultFullPathNameW(results, index, buf->wide, wide_cap);
+    if (length != needed - 1 || buf->wide[length] != L'\0')
         return fail(err, "EVERYTHING_IPC_ERROR", "invalid result path", 7);
+    if (!validate_result_text(buf->wide, (size_t)length, err))
+        return false;
     if (!name_only && Everything3_IsFolderResult(results, index)) {
         if (buf->wide[length - 1] == L'/') {
             buf->wide[length - 1] = L'\\';
