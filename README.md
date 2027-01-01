@@ -41,6 +41,8 @@ $pl = (Resolve-Path "$dest\pathlilt\bin\pathlilt.exe").Path
 
 看到 `PathLilt 0.9.0` 即可继续。命令行直接使用上面的 `$pl`。要让智能体发现它，请将解压后的整个 `pathlilt` 文件夹复制到智能体的技能目录，保留 `SKILL.md` 与 `bin` 的相对位置。升级前请先备份同名目录。
 
+换电脑试用时，可按[第二台 Windows 设备验证指南](docs/windows-verification.md)检查正式包或独立构建开发版。两条路线都用临时样本，无需覆盖已安装的 Skill。
+
 ## 三个常用查询
 
 以下例子查询当前索引。只查某个目录时，可将带尾反斜杠的绝对路径放进双引号，例如 `'file: "D:\Docs\" ext:pdf'`。只查直属项时用 `parent:"D:\Docs\"`。
@@ -86,7 +88,7 @@ $pl = (Resolve-Path "$dest\pathlilt\bin\pathlilt.exe").Path
 | 是否继续 | `has_more` 为真时，将 `next_offset` 用作下次的 `offset` |
 | 能否把空页当作没有命中 | 只有第一页成功且 `matched=0` 才能这样判断 |
 
-**跨页没有快照。** 即使总数没变，索引中的成员也可能被替换。出现重复、断页或总数变化时，请从头重查。对完整性要求高且条数可控的清单，优先用 `all`。
+**跨页没有快照。** 即使总数不变，索引中的文件也可能被替换。完整清单优先用 `all`。必须分页时，可按[小型清单的完整性核对](pathlilt/references/queries.md#小型清单的完整性核对)复读比对。发现差异就舍弃旧结果，最多从头重查一次。
 
 ## 主分支新功能
 
@@ -161,6 +163,11 @@ $zig = (Get-Command zig.exe -ErrorAction Stop).Source
 - **时间口径** 按文件名年份统计用 `name_year`，按本地修改年份分组用 `year`，只找名称含“2025”的文件则直接搜字样。详见[年份筛选](pathlilt/references/queries.md#名称年份筛选)。
 - **容量限制** 单页最多 50,000 条，扫描候选最多 250,000 条。JSONL 单行最多 65,536 字节。`max_bytes` 限制成功响应的 UTF-8 字节数，含末尾换行。超限错误不能当作空结果。
 - **隐私** 程序经本机命名管道访问 Everything，无遥测。查询和输出可能含敏感信息。请将路径作为数据处理，勿拼接执行。提交问题时只附脱敏的最小示例。
+
+## 贡献者
+
+- [SiranC0913](https://github.com/SiranC0913) 负责项目设计、维护和版本发布。
+- **ChatGPT（OpenAI，GPT-6.3 Astra）** 作为 AI 开发助手，参与代码实现、回归测试、文档编写，以及项目图标和题图设计。
 
 ---
 
