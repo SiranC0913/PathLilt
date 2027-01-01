@@ -172,6 +172,7 @@ bool run_query(const Request *req, const wchar_t *instance,
     } else {
         if (req->limit < 1 || req->limit > 50000 || req->offset > 2147483647U ||
             (uint64_t)req->offset + req->limit > 2147483647ULL ||
+            (req->require_all && (req->offset != 0 || req->count_only)) ||
             req->sort == EVERYTHING3_INVALID_PROPERTY_ID ||
             (name_year_filter &&
              (req->scan_limit < 1 || req->scan_limit > 250000)))
@@ -259,13 +260,18 @@ bool run_query(const Request *req, const wchar_t *instance,
             fail(err, "EVERYTHING_IPC_ERROR", "incomplete result viewport", 7);
             goto done;
         }
-    } else if (req->aggregate || req->report_matched) {
+    } else if (req->aggregate || req->report_matched || req->require_all) {
         SIZE_T remaining = total > wanted_offset ? total - wanted_offset : 0;
         SIZE_T expected = remaining < take ? remaining : take;
         if (viewport != expected) {
             fail(err, "EVERYTHING_IPC_ERROR", "incomplete result viewport", 7);
             goto done;
         }
+    }
+    if (req->require_all && !name_year_filter &&
+        (uint64_t)total > (uint64_t)take) {
+        fail(err, "RESULT_LIMIT_EXCEEDED", "matched count exceeds limit", 3);
+        goto done;
     }
     if (req->aggregate) {
         if (!aggregate_results(req, results, doc, err)) goto done;
@@ -299,6 +305,11 @@ bool run_query(const Request *req, const wchar_t *instance,
             match = matches_year(req, year);
             if (!match)
                 continue;
+            if (req->require_all && matched >= (uint64_t)req->limit) {
+                fail(err, "RESULT_LIMIT_EXCEEDED",
+                     "matched count exceeds limit", 3);
+                goto done;
+            }
             if (!req->count_only &&
                 matched >= window_start && matched < window_end) {
                 if (!append_utf8_path(doc, items, &buf, path_length, err))

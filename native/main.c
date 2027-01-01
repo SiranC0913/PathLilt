@@ -7,7 +7,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define VERSION_TEXT "PathLilt 0.7.0"
+#define VERSION_TEXT "PathLilt 0.8.0-dev"
 #define LINE_MAX_BYTES 65536
 
 static const char help_text[] =

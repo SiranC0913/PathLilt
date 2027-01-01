@@ -182,7 +182,8 @@ function Assert-ApiError {
         [string]$Text,
         [string]$ExpectedCode,
         [int]$ExpectedExit,
-        [string]$Context
+        [string]$Context,
+        [string]$ExpectedMessage
     )
 
     $doc = Read-Json -Text $Text -Context $Context
@@ -199,6 +200,9 @@ function Assert-ApiError {
     $exitValue = $errorValue.PSObject.Properties['exit'].Value
     Assert-True ($code -is [string] -and $code -ceq $ExpectedCode) "${Context}: expected code $ExpectedCode, got $Text"
     Assert-True ($message -is [string] -and -not [string]::IsNullOrWhiteSpace($message)) "${Context}: error message is empty."
+    if ($PSBoundParameters.ContainsKey('ExpectedMessage')) {
+        Assert-True ($message -ceq $ExpectedMessage) "${Context}: expected message '$ExpectedMessage', got $Text"
+    }
     Assert-True ($exitValue -is [int] -or $exitValue -is [long]) "${Context}: error exit is not an integer."
     Assert-True ([int]$exitValue -eq $ExpectedExit) "${Context}: expected error.exit $ExpectedExit, got $Text"
 }
@@ -265,12 +269,12 @@ function Remove-SmokeSample {
 $versionRun = Invoke-Native -Arguments @('--version')
 Assert-True ($versionRun.ExitCode -eq 0) "Version check exited with $($versionRun.ExitCode): $($versionRun.Stdout)"
 Assert-True ($versionRun.Stderr.Length -eq 0) "Version check wrote stderr: $($versionRun.Stderr)"
-Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.7.0') "Unexpected version: $($versionRun.Stdout.Trim())"
+Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.8.0-dev') "Unexpected version: $($versionRun.Stdout.Trim())"
 
 $helpRun = Invoke-Native -Arguments @('--help')
 Assert-True ($helpRun.ExitCode -eq 0) "Help check exited with $($helpRun.ExitCode)."
 Assert-True ($helpRun.Stderr.Length -eq 0) "Help check wrote stderr: $($helpRun.Stderr)"
-foreach ($token in @('PathLilt 0.7.0', 'Usage:', '--query', '--worker', '--contract', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
+foreach ($token in @('PathLilt 0.8.0-dev', 'Usage:', '--query', '--worker', '--contract', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
     Assert-True ($helpRun.Stdout.Contains($token)) "Help output is missing: $token"
 }
 
@@ -594,6 +598,17 @@ try {
         [pscustomobject]@{ Name = 'limit zero'; Line = '{"result":"paths","where":"x","limit":0}' }
         [pscustomobject]@{ Name = 'offset non-integer'; Line = '{"result":"paths","where":"x","offset":"0"}' }
         [pscustomobject]@{ Name = 'offset plus limit overflow'; Line = '{"result":"paths","where":"x","limit":1,"offset":2147483647}' }
+        [pscustomobject]@{ Name = 'all missing limit'; Line = '{"result":"all","where":"x"}' }
+        [pscustomobject]@{ Name = 'all offset zero'; Line = '{"result":"all","where":"x","limit":1,"offset":0}' }
+        [pscustomobject]@{ Name = 'all offset nonzero'; Line = '{"result":"all","where":"x","limit":1,"offset":1}' }
+        [pscustomobject]@{ Name = 'all limit zero'; Line = '{"result":"all","where":"x","limit":0}' }
+        [pscustomobject]@{ Name = 'all limit above max'; Line = '{"result":"all","where":"x","limit":50001}' }
+        [pscustomobject]@{ Name = 'all limit string'; Line = '{"result":"all","where":"x","limit":"1"}' }
+        [pscustomobject]@{ Name = 'all limit float'; Line = '{"result":"all","where":"x","limit":1.5}' }
+        [pscustomobject]@{ Name = 'all by field'; Line = '{"result":"all","where":"x","limit":1,"by":"extension"}' }
+        [pscustomobject]@{ Name = 'all n field'; Line = '{"result":"all","where":"x","limit":1,"n":1}' }
+        [pscustomobject]@{ Name = 'all order field'; Line = '{"result":"all","where":"x","limit":1,"order":"latest"}' }
+        [pscustomobject]@{ Name = 'all scan_limit without year'; Line = '{"result":"all","where":"x","limit":1,"scan_limit":1000}' }
         [pscustomobject]@{ Name = 'max_bytes non-integer'; Line = '{"result":"count","where":"x","max_bytes":"128"}' }
         [pscustomobject]@{ Name = 'max_bytes below range'; Line = '{"result":"count","where":"x","max_bytes":127}' }
         [pscustomobject]@{ Name = 'max_bytes above range'; Line = '{"result":"count","where":"x","max_bytes":16777217}' }
@@ -650,6 +665,12 @@ try {
         [pscustomobject]@{ Name = 'paths defaults'; Line = '{"result":"paths","where":"offline-smoke-missing"}' }
         [pscustomobject]@{ Name = 'paths paging'; Line = '{"result":"paths","where":"offline-smoke-missing","limit":10,"offset":0,"max_bytes":2048}' }
         [pscustomobject]@{ Name = 'paths year paging'; Line = '{"result":"paths","where":"offline-smoke-missing","name_year":2024,"limit":3,"offset":1,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'all minimal'; Line = '{"result":"all","where":"offline-smoke-missing","limit":1}' }
+        [pscustomobject]@{ Name = 'all max limit'; Line = '{"result":"all","where":"offline-smoke-missing","limit":50000}' }
+        [pscustomobject]@{ Name = 'all union'; Line = '{"result":"all","where":["offline-smoke-a","offline-smoke-b"],"limit":10}' }
+        [pscustomobject]@{ Name = 'all year filtered'; Line = '{"result":"all","where":"offline-smoke-missing","name_year":2024,"limit":2,"scan_limit":1000}' }
+        [pscustomobject]@{ Name = 'all year set'; Line = '{"result":"all","where":"offline-smoke-missing","name_year_in":[2023,2025,null],"limit":2}' }
+        [pscustomobject]@{ Name = 'all max_bytes'; Line = '{"result":"all","where":"offline-smoke-missing","limit":2,"max_bytes":4096}' }
         [pscustomobject]@{ Name = 'page defaults'; Line = '{"result":"page","where":"offline-smoke-missing"}' }
         [pscustomobject]@{ Name = 'page paging'; Line = '{"result":"page","where":"offline-smoke-missing","limit":10,"offset":0}' }
         [pscustomobject]@{ Name = 'page year paging'; Line = '{"result":"page","where":"offline-smoke-missing","name_year":2024,"limit":5,"offset":0,"scan_limit":1000}' }
@@ -1160,6 +1181,57 @@ if ($Live) {
         Assert-ApiError -Text $pageBudgetFailResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'contract live page max_bytes'
         $pageBudgetRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $pageYearLine
         Assert-True ($pageBudgetRecovery -ceq $firstPageRaw) "Contract worker did not recover after page OUTPUT_LIMIT: expected $firstPageRaw, got $pageBudgetRecovery"
+
+        $allPathsLine = ConvertTo-Json -InputObject @{ result = 'paths'; where = $baseQuery; limit = 50000 } -Compress
+        $allPathsResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allPathsLine
+        $allPathsDoc = Read-Json -Text $allPathsResponse -Context 'contract live full paths baseline'
+        Assert-True ($null -eq $allPathsDoc.PSObject.Properties['error']) "Contract live full paths baseline returned an error: $allPathsResponse"
+        Assert-True (@($allPathsDoc).Count -eq 4) "Contract live full paths baseline expected 4 paths, got $(@($allPathsDoc).Count)."
+
+        $allLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; limit = 4 } -Compress
+        $allResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allLine
+        Assert-True ($allResponse -ceq $allPathsResponse) "Contract live all differed from full paths: expected $allPathsResponse, got $allResponse"
+        $allAboveLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; limit = 10 } -Compress
+        $allAboveResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allAboveLine
+        Assert-True ($allAboveResponse -ceq $allPathsResponse) "Contract live all above matched count differed from full paths: expected $allPathsResponse, got $allAboveResponse"
+
+        $allYearPathsLine = ConvertTo-Json -InputObject @{ result = 'paths'; where = $yearQuery; name_year = 2024; limit = 50000; scan_limit = 4 } -Compress
+        $allYearPathsResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allYearPathsLine
+        $allYearPathsDoc = Read-Json -Text $allYearPathsResponse -Context 'contract live year full paths baseline'
+        Assert-True ($null -eq $allYearPathsDoc.PSObject.Properties['error']) "Contract live year full paths baseline returned an error: $allYearPathsResponse"
+        Assert-True (@($allYearPathsDoc).Count -eq 2) "Contract live year full paths baseline expected 2 paths, got $(@($allYearPathsDoc).Count)."
+        $allYearLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $yearQuery; name_year = 2024; limit = 2; scan_limit = 4 } -Compress
+        $allYearResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allYearLine
+        Assert-True ($allYearResponse -ceq $allYearPathsResponse) "Contract live all year differed from full paths: expected $allYearPathsResponse, got $allYearResponse"
+
+        $allOverLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; limit = 3 } -Compress
+        $allOverResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allOverLine
+        Assert-ApiError -Text $allOverResponse -ExpectedCode 'RESULT_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'contract live all result limit' -ExpectedMessage 'matched count exceeds limit'
+        $allOverRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $allLine
+        Assert-True ($allOverRecovery -ceq $allPathsResponse) "Contract worker did not recover after RESULT_LIMIT_EXCEEDED: expected $allPathsResponse, got $allOverRecovery"
+
+        $allYearOverLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $yearQuery; name_year = 2024; limit = 1; scan_limit = 4 } -Compress
+        $allYearOverResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allYearOverLine
+        Assert-ApiError -Text $allYearOverResponse -ExpectedCode 'RESULT_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'contract live all year result limit' -ExpectedMessage 'matched count exceeds limit'
+
+        $allScanFirstLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $yearQuery; name_year = 2024; limit = 1; scan_limit = 3 } -Compress
+        $allScanFirstResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allScanFirstLine
+        Assert-ApiError -Text $allScanFirstResponse -ExpectedCode 'SCAN_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'contract live all scan_limit precedes result limit'
+
+        $allLimitFirstLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; limit = 3; max_bytes = 128 } -Compress
+        $allLimitFirstResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allLimitFirstLine
+        Assert-ApiError -Text $allLimitFirstResponse -ExpectedCode 'RESULT_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'contract live all result limit precedes output budget' -ExpectedMessage 'matched count exceeds limit'
+
+        $allBytes = $script:Utf8.GetByteCount($allResponse)
+        Assert-True ($allBytes -ge 128) "Contract live all baseline is too small for max_bytes checks: $allBytes"
+        $allBudgetOkLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; limit = 4; max_bytes = ($allBytes + 1) } -Compress
+        $allBudgetOkResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allBudgetOkLine
+        Assert-True ($allBudgetOkResponse -ceq $allResponse) "Contract live all whole-row budget differed: expected $allResponse, got $allBudgetOkResponse"
+        $allBudgetFailLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $baseQuery; limit = 4; max_bytes = $allBytes } -Compress
+        $allBudgetFailResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allBudgetFailLine
+        Assert-ApiError -Text $allBudgetFailResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'contract live all max_bytes'
+        $allBudgetRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $allLine
+        Assert-True ($allBudgetRecovery -ceq $allResponse) "Contract worker did not recover after all OUTPUT_LIMIT: expected $allResponse, got $allBudgetRecovery"
 
         $compareBytes = $script:Utf8.GetByteCount($compareResponse)
         $compareBudgetFailLine = ConvertTo-Json -InputObject @{ result = 'compare'; where = @($baseQuery, $monthlyQuery, $baseQuery); max_bytes = $compareBytes } -Compress

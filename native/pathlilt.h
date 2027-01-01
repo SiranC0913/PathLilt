@@ -9,7 +9,7 @@
 typedef struct {
     wchar_t *query;
     uint32_t limit, offset, sort;
-    bool descending, count_only, include_meta, report_matched;
+    bool descending, count_only, include_meta, report_matched, require_all;
     bool aggregate;
     uint32_t group_by, top, rank, group_limit, scan_limit;
     uint32_t intent, max_bytes;
