@@ -256,7 +256,8 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
         if (!yyjson_is_int(n_val))
             return fail(err, "n must be an integer from 1 to 50");
         if (!uint_range(n_val, 1, 50, &top_n))
-            return fail(err, "n must be an integer from 1 to 50; use result paths to fetch all paths");
+            return fail(err, "n must be an integer from 1 to 50. For unranked paths use "
+                             "result=all with an explicit limit or result=page for pagination.");
         if (order_val != NULL && !yyjson_is_str(order_val))
             return fail(err, "order must be a string");
     } else {
@@ -267,9 +268,9 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
     }
     if (result != RESULT_PATHS && result != RESULT_PAGE && result != RESULT_ALL) {
         if (limit_val != NULL)
-            return fail(err, "limit is only allowed for paths");
+            return fail(err, "limit is only allowed for paths, page, or all");
         if (offset_val != NULL)
-            return fail(err, "offset is only allowed for paths");
+            return fail(err, "offset is only allowed for paths or page");
     } else {
         if (result == RESULT_ALL && limit_val == NULL)
             return fail(err, "limit is required for all");
