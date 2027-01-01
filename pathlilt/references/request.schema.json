@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "PathLilt JSONL intent request",
-  "description": "Validates one parsed JSON value from a PathLilt JSONL line when intent is used. intent is required; legacy requests without intent are outside this schema. This verifies object shape, exact per-intent key allowlists and required keys, types and Draft 2020-12 integer bounds, mutual exclusion of the four year filters, filtered-only scan_limit for non-aggregating intents, group_by syntax and distinctness, group_limit dependency on group_by, and query control/whitespace characters. The native worker and parse_request remain the final authority. The schema cannot enforce the 65536-byte JSONL line limit, valid UTF-8 or duplicate JSON object members, yyjson's lexical integer encoding (1.0 and 1e3 are rejected natively although JSON Schema treats them as integers), query's INT_MAX byte bound, or offset + limit <= 2147483647.",
+  "description": "Validates one parsed PathLilt 0.10.0-dev JSONL request with an explicit intent in strict mode. Legacy requests without intent and contract requests are outside this schema. This verifies object shape, exact per-intent key allowlists and required keys, types and Draft 2020-12 integer bounds, mutual exclusion of the four year filters, filtered-only scan_limit for non-aggregating intents, syntax and distinctness for fields and group_by, group_limit dependency on group_by, and query control/whitespace characters. The native worker and parse_request remain the final authority. The schema cannot enforce the 65536-byte JSONL line limit, valid UTF-8 or duplicate JSON object members, yyjson's lexical integer encoding (1.0 and 1e3 are rejected natively although JSON Schema treats them as integers), query's INT_MAX byte bound, or offset + limit <= 2147483647.",
   "type": "object",
   "required": [
     "query",
@@ -83,6 +83,9 @@
             },
             "include_meta": {
               "$ref": "#/$defs/boolean"
+            },
+            "fields": {
+              "$ref": "#/$defs/fields"
             },
             "scan_limit": {
               "$ref": "#/$defs/scan_limit"
@@ -222,6 +225,15 @@
             "type": "null"
           }
         ]
+      }
+    },
+    "fields": {
+      "type": "string",
+      "description": "Select 1 to 8 distinct lowercase field names separated by ASCII commas without whitespace. Each path becomes an object with keys in the requested order.",
+      "maxLength": 73,
+      "pattern": "^(?:full_path|name|dir|extension|is_dir|size_bytes|date_modified|date_created)(?:,(?:full_path|name|dir|extension|is_dir|size_bytes|date_modified|date_created)){0,7}(?![\\s\\S])",
+      "not": {
+        "pattern": "(?:^|,)([a-z_]+),(?:[a-z_]+,){0,6}\\1(?:,|$)"
       }
     },
     "group_by": {

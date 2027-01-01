@@ -8,7 +8,7 @@ enum {
     F_TOP = 512u, F_RANK = 1024u, F_GROUP_LIMIT = 2048u, F_SCAN_LIMIT = 4096u,
     F_INTENT = 8192u, F_MAX_BYTES = 16384u, F_NAME_YEAR = 32768u,
     F_NAME_YEAR_MISSING = 65536u, F_NAME_YEAR_IN = 131072u,
-    F_NAME_YEAR_NOT_IN = 262144u,
+    F_NAME_YEAR_NOT_IN = 262144u, F_FIELDS = 524288u,
     F_YEAR_FILTERS = F_NAME_YEAR | F_NAME_YEAR_MISSING |
                      F_NAME_YEAR_IN | F_NAME_YEAR_NOT_IN
 };
@@ -26,6 +26,33 @@ static bool fail(Error *err, const char *message)
     }
     return false;
 }
+
+/* Match exact byte slices, including any embedded NUL, before the JSON
+   input is freed. Only the validated column IDs survive parsing. */
+static bool parse_fields(yyjson_val *value, Request *req, Error *err)
+{
+    const char *start = yyjson_get_str(value);
+    if (!start) return fail(err, "fields must be a comma-separated string");
+    const char *end = start + yyjson_get_len(value);
+    for (;;) {
+        const char *stop = memchr(start, ',', (size_t)(end - start));
+        if (!stop) stop = end;
+        size_t len = (size_t)(stop - start);
+        unsigned id = 0;
+        while (id < COL_COUNT) {
+            const char *name = column_name(id);
+            if (strlen(name) == len && !memcmp(name, start, len)) break;
+            ++id;
+        }
+        if (id == COL_COUNT) return fail(err, "unknown or empty field in fields");
+        if (req->column_mask & (1u << id)) return fail(err, "duplicate field in fields");
+        req->column_mask |= 1u << id;
+        req->columns[req->column_count++] = (uint8_t)id;
+        if (stop == end) return true;
+        start = stop + 1;
+    }
+}
+
 static bool wide_space(wchar_t c)
 {
     uint32_t cp = (uint32_t)(uint16_t)c;
@@ -238,6 +265,7 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize,
         uint32_t field;
         value = yyjson_obj_iter_get_val(key);
         if (yyjson_equals_str(key, "query")) field = F_QUERY;
+        else if (yyjson_equals_str(key, "fields")) field = F_FIELDS;
         else if (yyjson_equals_str(key, "sort")) field = F_SORT;
         else if (yyjson_equals_str(key, "descending")) field = F_DESC;
         else if (yyjson_equals_str(key, "limit")) field = F_LIMIT;
@@ -269,6 +297,8 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize,
             } else {
                 return fail(err, "query must be a string");
             }
+        } else if (field == F_FIELDS) {
+            if (!parse_fields(value, req, err)) return false;
         } else if (field == F_SORT) {
             if (!yyjson_is_str(value))
                 return fail(err, "sort must be a string");
@@ -376,11 +406,11 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize,
             allowed |= filtered_scan;
             break;
         case INTENT_PATHS:
-            allowed |= F_LIMIT | F_OFFSET | F_META | filtered_scan;
+            allowed |= F_LIMIT | F_OFFSET | F_META | F_FIELDS | filtered_scan;
             break;
         case INTENT_LATEST:
         case INTENT_LARGEST:
-            allowed |= F_LIMIT | F_OFFSET | F_META | filtered_scan;
+            allowed |= F_LIMIT | F_OFFSET | F_META | F_FIELDS | filtered_scan;
             break;
         case INTENT_SUMMARY:
             allowed |= F_SCAN_LIMIT;
@@ -441,6 +471,8 @@ bool parse_request(yyjson_val *obj, Request *req, Error *err, bool normalize,
         return fail(err, "rank requires top");
     if ((seen & F_GROUP_LIMIT) != 0 && (seen & F_GROUP_BY) == 0)
         return fail(err, "group_limit requires group_by");
+    if (req->column_count && (count_only || aggregate))
+        return fail(err, "fields requires a list request");
     if (count_only && (seen & (F_LIMIT | F_OFFSET | F_META)) != 0)
         return fail(err, "count_only conflicts with limit, offset, or include_meta");
     if ((uint64_t)offset + limit > 2147483647u)

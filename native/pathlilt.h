@@ -6,8 +6,24 @@
 #include <stdbool.h>
 #include <yyjson.h>
 
+enum {
+    COL_FULL_PATH, COL_NAME, COL_DIR, COL_EXTENSION, COL_IS_DIR,
+    COL_SIZE, COL_MODIFIED, COL_CREATED, COL_COUNT
+};
+
+static inline const char *column_name(unsigned column)
+{
+    static const char *const names[COL_COUNT] = {
+        "full_path", "name", "dir", "extension", "is_dir",
+        "size_bytes", "date_modified", "date_created"
+    };
+    return names[column];
+}
+
 typedef struct {
     wchar_t *query;
+    uint8_t columns[COL_COUNT], column_count;
+    uint32_t column_mask;
     uint32_t limit, offset, sort;
     bool descending, count_only, include_meta, report_matched, require_all;
     bool aggregate;

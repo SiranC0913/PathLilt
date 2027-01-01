@@ -2,20 +2,20 @@
 
 PathLilt 是面向 Windows x64 的 C17 原生实现，只支持当前正在运行的 Everything 1.5，通过 SDK3 命名管道访问指定实例的当前索引。它不适用于其他操作系统或架构、Everything 1.4、离线索引或未运行实例；不递归磁盘，也不维护独立索引。年份过滤在本地判定文件名年份，其余查询表达式与排序均由 Everything 执行。原生 Skill 见 [pathlilt/SKILL.md](../pathlilt/SKILL.md)。
 
-兼容接口见下文“命令与参数”。
+本文对应 `0.10.0-dev`，`--version` 输出 `PathLilt 0.10.0-dev`。兼容接口见下文“命令与参数”。
 
 ## 结果契约 Worker（`--worker --contract`）
 
-`pathlilt.exe [--instance NAME] --worker --contract` 是独立于旧入口的实验性结果契约 Worker，请求格式与旧 JSONL Worker 完全不通用。启动规则：
+`pathlilt.exe [--instance NAME] --worker --contract` 是独立于旧入口的结果契约 Worker，请求格式与旧 JSONL Worker 完全不通用；该入口在 `0.10.0-dev` 中已稳定，在 `0.9.0` 中仍为实验性。启动规则：
 
 - `--contract` 必须与 `--worker` 同用，且不能与 `--normalize`、`--guided` 同用；单独使用 `--contract`、`--worker --contract --normalize`、`--worker --contract --guided` 等都返回单行 `INVALID_ARGUMENT`、退出码 3。
-- Worker 启动命令行只接受 `--worker`、`--instance NAME`、`--normalize`、`--guided`、`--contract`；出现其他选项（含 `--query`、`--max-bytes`、`--include-meta`、`--help`、`--version`）或重复选项时同样返回单行 `INVALID_ARGUMENT`。`--help`、`--version` 仍仅可单独使用。
+- Worker 启动命令行只接受 `--worker`、`--instance NAME`、`--normalize`、`--guided`、`--contract`；出现其他选项（含 `--query`、`--max-bytes`、`--fields`、`--include-meta`、`--doctor`、`--help`、`--version`）或重复选项时同样返回单行 `INVALID_ARGUMENT`。`--help`、`--version` 仍仅可单独使用。
 - `--instance NAME` 省略时连接默认实例；指定实例不可用返回 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`，不回退默认实例。实例名须非空、无控制字符、不含 `/` 与 `\` 且不全为空白。
 - 标准输入是 UTF-8 JSONL，每行一个 JSON 对象请求；标准输出为 UTF-8，每行一条结果，某行出错只输出该行错误对象并继续处理后续行。每行按不含 LF 的字节数最多 `65536`；超长、含 NUL 字节、不是合法 UTF-8 JSON 对象（空行也不例外）均返回 `INVALID_ARGUMENT`。输入末尾的单个换行只结束最后一个请求，不产生额外请求。
 
 ### 字段白名单
 
-契约请求与旧 Worker 字段不通用：旧字段名 `query`、`intent`、`group_by`、`group_limit`、`sort`、`descending`、`include_meta`、`aggregate`、`count_only`、`rank` 在这里都不是已知字段。整行只允许下面 13 个小写字段；未知字段、大小写不符、重复 JSON 键（即使值相同）、类型不符或越界一律 `INVALID_ARGUMENT`。整个请求在连接 Everything 之前完成校验，因此非法请求即使目标实例不可用也先得到 `INVALID_ARGUMENT`，合法请求才会得到 `EVERYTHING_NOT_RUNNING`。
+契约请求与旧 Worker 字段不通用：旧字段名 `query`、`intent`、`group_by`、`group_limit`、`sort`、`descending`、`include_meta`、`aggregate`、`count_only`、`rank` 在这里都不是已知字段。整行只允许下面 14 个小写字段；未知字段、大小写不符、重复 JSON 键（即使值相同）、类型不符或越界一律 `INVALID_ARGUMENT`。整个请求在连接 Everything 之前完成校验，因此非法请求即使目标实例不可用也先得到 `INVALID_ARGUMENT`，合法请求才会得到 `EVERYTHING_NOT_RUNNING`。
 
 | 字段 | 类型与约束 | 出现位置 |
 |---|---|---|
@@ -32,10 +32,11 @@ PathLilt 是面向 Windows x64 的 C17 原生实现，只支持当前正在运�
 | `name_year_not_in` | 同上；集合不含 `null` 时保留无年份文件 | 全部（四选至多一） |
 | `max_bytes` | JSON 整数 `128..16777216`，省略不限 | 全部 |
 | `scan_limit` | JSON 整数 `1..250000`，默认 `100000`；位置限制见下 | 按 `result` 而定 |
+| `fields` | 小写、无空格的英文逗号分隔字段名字符串，1..8 个互不重复字段，严格校验见下文“列表字段（`--fields` / `fields`）”；非字符串、未知字段、空项与重复字段均拒绝 | 仅 `paths`、`page`、`all` |
 
-- 字段放在不接受它的 `result` 上一律拒绝，即使值等于默认值：`count` 不得带 `limit`、`offset`、`n`、`order`；`total` 不得带 `n`、`order`、`limit`、`offset`；`paths`、`page` 不得带 `by`、`n`、`order`；`all` 不得带 `by`、`n`、`order`、`offset`，且必须给 `limit`；`compare` 不得带 `by`、`n`、`order`、`limit`、`offset`。`limit:50`、`offset:0` 也算显式给出，因此 `all` 即使写 `offset:0` 也拒绝。
+- 字段放在不接受它的 `result` 上一律拒绝，即使值等于默认值：`count` 不得带 `limit`、`offset`、`n`、`order`、`fields`；`total` 不得带 `n`、`order`、`limit`、`offset`、`fields`；`top` 不得带 `limit`、`offset`、`fields`；`paths`、`page` 不得带 `by`、`n`、`order`；`all` 不得带 `by`、`n`、`order`、`offset`，且必须给 `limit`；`compare` 不得带 `by`、`n`、`order`、`limit`、`offset`、`fields`。`limit:50`、`offset:0` 也算显式给出，因此 `all` 即使写 `offset:0` 也拒绝。
 - `scan_limit` 在 `total`、`top`、`compare` 以及带 `by` 的 `count`/`top` 中始终可用；在无 `by` 的 `count` 与 `paths`、`page`、`all` 中仅当同时给出某个年份字段时才可用，否则按未允许字段拒绝。
-- 类型严格：数字不接受字符串、`null`、布尔、`1.0`、`1e3` 等整值浮点或负数；布尔字段不接受 `0`、`1`、`"true"`；`by`、`order`、`result` 必须是字符串，`by` 不接受数组。`name_year_in`、`name_year_not_in` 的元素重复、空数组、超过 201 项或范围外整数均拒绝。
+- 类型严格：数字不接受字符串、`null`、布尔、`1.0`、`1e3` 等整值浮点或负数；布尔字段不接受 `0`、`1`、`"true"`；`by`、`order`、`result`、`fields` 必须是字符串，`by`、`fields` 不接受数组或对象。`name_year_in`、`name_year_not_in` 的元素重复、空数组、超过 201 项或范围外整数均拒绝。
 - 契约入口没有 `sort`、`descending`、`include_meta`、`group_limit`、`rank`：`paths`、`page`、`all` 固定按名称升序；分组结果固定按默认 `group_limit` 即 50 行截断；排序选项叫 `order`。
 - `by` 取值与分组语义同下文“分组维度与缺失值”：小写、逗号分隔、无空格、无空段、无重复，从 `extension`、`directory`、`year`、`size_bucket`、`name_year` 中任取不重复组合；输出列与组键比较顺序固定为 `extension`、`directory`、`year`、`size_bucket`、`name_year`。
 - 四个年份字段是顶层筛选参数，语义同下文年份过滤各章：四选至多一、仅命中文件、先取回含目录的候选再本地过滤、候选超过 `scan_limit` 返回 `SCAN_LIMIT_EXCEEDED`；它们不能写进 `where` 当查询函数（勿写 `name_year:2024`）。
@@ -58,9 +59,9 @@ PathLilt 是面向 Windows x64 的 C17 原生实现，只支持当前正在运�
 | `total` + `by` | 分组精简对象 | `columns` 为选中维度 + `files`、`total_size_bytes`、`unknown_size` |
 | `top` | 排名精简对象 | `complete`、仅不完整时 `matched`/`scanned`，及顶层 `paths`（排名顺序路径数组，可短于 `n`） |
 | `top` + `by` | 分组精简对象 | `columns` 为选中维度 + `files`、`paths`；每行 `files` 是该组全部已扫描文件数，`paths` 是该组按 `order` 取前 `n` 条 |
-| `paths` | 路径字符串数组 | 无元数据，固定名称升序；目录命中以 `\` 结尾；带年份字段时只含文件 |
-| `all` | 路径字符串数组 | 完整小列表，无元数据，固定名称升序；单次成功响应与未截断的 `paths` 逐字节相同；目录命中以 `\` 结尾；带年份字段时只含文件 |
-| `page` | 分页对象 | `items`、`matched`、`returned`、`limit`、`offset`、`has_more`、`next_offset` |
+| `paths` | 路径字符串数组或字段对象数组 | 无元数据，固定名称升序；省略 `fields` 时每项为路径字符串（目录命中以 `\` 结尾），给出 `fields` 后每项为只含所选键、按请求字段顺序输出的对象；带年份字段时只含文件 |
+| `all` | 路径字符串数组或字段对象数组 | 完整小列表，无元数据，固定名称升序；相同条件与相同 `fields` 下与未截断的 `paths` 逐字节相同；省略 `fields` 时每项为路径字符串（目录命中以 `\` 结尾），给出后为字段对象；带年份字段时只含文件 |
+| `page` | 分页对象 | `items`、`matched`、`returned`、`limit`、`offset`、`has_more`、`next_offset`；`items` 是路径字符串数组，给出 `fields` 时为字段对象数组 |
 | `compare` | 汇总对象数组 | 与请求等长且同序，每项与无 `by` 的 `total` 同形，`complete` 按项独立给出 |
 
 - 排名沿用旧聚合语义：`order` 为 `largest`/`smallest` 时排除大小未知的文件，为 `latest`/`oldest` 时排除修改时间未知的文件；未参与排名的文件仍计入组 `files`、`total_size_bytes` 或 `unknown_size`；同属性按 UTF-16 路径升序。`total` 的大小合计只含已知大小，`unknown_size` 是缺失大小的文件数。
@@ -78,7 +79,7 @@ PathLilt 是面向 Windows x64 的 C17 原生实现，只支持当前正在运�
 
 | 情况 | `error.code` | `error.exit` |
 |---|---|---|
-| 启动选项组合不合法；行超 65536 字节、含 NUL、非法 UTF-8 JSON；字段、类型、范围、重复键、`where` 空白或语法子集不通过；字段不在该 `result` 允许范围 | `INVALID_ARGUMENT` | `3` |
+| 启动选项组合不合法；行超 65536 字节、含 NUL、非法 UTF-8 JSON；字段、类型、范围、重复键、`fields` 非法、`where` 空白或语法子集不通过；字段不在该 `result` 允许范围 | `INVALID_ARGUMENT` | `3` |
 | 指定实例不可用 | `EVERYTHING_NOT_RUNNING` | `8` |
 | 年份过滤前候选超过 `scan_limit` | `SCAN_LIMIT_EXCEEDED` | `3` |
 | `all` 的命中数超过 `limit`（`message` 为 `"matched count exceeds limit"`） | `RESULT_LIMIT_EXCEEDED` | `3` |
@@ -92,18 +93,32 @@ PowerShell 7 的完整输入示例见[查询速查](../pathlilt/references/queri
 ## 命令与参数
 
 ~~~text
-pathlilt.exe [--instance NAME] --query TEXT [年份过滤] [--max-bytes N] [--sort name|path|size|extension|modified|created] [--descending] [--limit 1..50000] [--offset 0..2147483647] [--include-meta] [--count-only]
+pathlilt.exe [--instance NAME] --query TEXT [年份过滤] [--max-bytes N] [--sort name|path|size|extension|modified|created] [--descending] [--limit 1..50000] [--offset 0..2147483647] [--include-meta] [--count-only] [--fields LIST]
 pathlilt.exe [--instance NAME] --query TEXT --aggregate [年份过滤] [--max-bytes N] [--group-by DIMS] [--rank largest|smallest|latest|oldest --top 1..50] [--group-limit 1..1000] [--scan-limit 1..250000]
 pathlilt.exe [--instance NAME] --query TEXT --intent INTENT [年份过滤] [--max-bytes N] [该 intent 允许的参数]
 pathlilt.exe [--instance NAME] --worker [--normalize] [--guided]
+pathlilt.exe [--instance NAME] --worker --contract
+pathlilt.exe [--instance NAME] --doctor
 pathlilt.exe --help | --version
 
 年份过滤: --name-year N (1900..2099) | --name-year-missing | --name-year-in LIST | --name-year-not-in LIST
 年份集合 LIST: 逗号分隔的年份 1900..2099 或 missing，1..201 项且不可重复；不允许空格、前导零或空项
+字段列表 LIST: 逗号分隔的小写字段名，1..8 个互不重复字段，顺序即输出键顺序
 非聚合查询仅在启用年份过滤时可额外使用 --scan-limit 1..250000
 ~~~
 
-`--help` 和 `--version` 均单独使用。`--instance NAME` 只能用于启动，省略时连接默认实例；指定实例不可用时返回 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`，不回退默认实例。`--worker` 启动命令行只接受可选的 `--instance NAME`、`--normalize` 和 `--guided`，因此可用 `--worker --guided`、`--instance NAME --worker --normalize` 或 `--instance NAME --worker --normalize --guided` 等顺序组合。`--normalize` 与 `--guided` 都不能单独使用，也不能与 `--query`、`--intent`、`--include-meta` 等其他查询选项同用。所有查询模式均支持输出上限：CLI 用 `--max-bytes N`，Worker 在每个 JSONL 请求用 `max_bytes`，范围为整数 `128..16777216`，详见下文“错误与输出上限”。未启用年份过滤的普通搜索默认可命中目录；只查文件时可使用 `file:` 修饰符，如 `'file: ext:log'`。启用任一年份过滤后只命中文件。
+`--help` 和 `--version` 均单独使用。`--instance NAME` 只能用于启动，省略时连接默认实例；指定实例不可用时返回 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`，不回退默认实例。`--worker` 启动命令行只接受可选的 `--instance NAME`、`--normalize`、`--guided` 与 `--contract`，因此可用 `--worker --guided`、`--instance NAME --worker --normalize`、`--instance NAME --worker --normalize --guided` 或 `--instance NAME --worker --contract` 等顺序组合；`--contract` 不能与 `--normalize`、`--guided` 同用。`--normalize` 与 `--guided` 都不能单独使用，也不能与 `--query`、`--intent`、`--include-meta` 等其他查询选项同用。`--fields LIST` 只用于列表请求（见“列表字段”），`--doctor` 仅可另加 `--instance NAME`（见“连接检查”）。所有查询模式均支持输出上限：CLI 用 `--max-bytes N`，Worker 在每个 JSONL 请求用 `max_bytes`，范围为整数 `128..16777216`，详见下文“错误与输出上限”。未启用年份过滤的普通搜索默认可命中目录；只查文件时可使用 `file:` 修饰符，如 `'file: ext:log'`。启用任一年份过滤后只命中文件。
+
+### 连接检查（`--doctor`）
+
+`pathlilt.exe [--instance NAME] --doctor` 只用于确认连接与搜索通路可用：内部按计数查询走一遍正常的 IPC、viewport 与重试路径，但不请求任何结果属性，也不输出命中数、实例名或本地路径。它只接受可选的 `--instance NAME`；出现 `--query`、`--fields`、`--max-bytes`、`--worker`、`--normalize`、`--guided`、`--contract`、聚合、排序、分页或年份过滤等其他选项，或重复选项，均返回单行 `INVALID_ARGUMENT`、退出码 `3`。
+
+成功时退出码为 `0`，输出一行 `{"ok":true,"instance":"default","search":true}`；指定 `--instance NAME` 时 `instance` 为 `"named"`，不打印实例名本身。失败时输出标准错误对象，进程退出码为 `3`，其 `message` 与 `error.exit` 以实际返回为准，例如目标实例不可用时为 `EVERYTHING_NOT_RUNNING`、`error.exit` 为 `8`。`--doctor` 不适用 `max_bytes`，也不接受 `--max-bytes`。
+
+```powershell
+& $exe --doctor
+& $exe --instance 'WorkIndex' --doctor
+```
 
 ### 旧接口（保留）
 
@@ -111,6 +126,7 @@ pathlilt.exe --help | --version
 - `--query TEXT` 必填，不得为空白或包含控制字符。文本交给 Everything 作为原生表达式，其语法与匹配语义由目标索引解释，PathLilt 不声称预先验证表达式语法。
 - `--sort` 取 `name`、`path`、`size`、`extension`、`modified`、`created`，默认 `name`。默认升序，`--descending` 改为降序。
 - `--limit` 为 `1..50000` 的整数，默认 `50`。`--offset` 为零基整数 `0..2147483647`，默认 `0`。有效 `offset + limit <= 2147483647`。
+- `--fields LIST` 按指定顺序选择列表属性，默认只返回路径。字段定义见下文“列表字段”。
 - `--include-meta` 返回分页元数据。`--count-only` 只返回匹配总数。`--count-only` 与显式给出的 `--limit`、`--offset`、`--include-meta` 互斥，给出默认值也拒绝。`--sort`、`--descending` 不在互斥项内。
 
 ### 旧聚合模式（保留）
@@ -136,9 +152,9 @@ CLI 使用无值的 `--aggregate` 开关。Worker 请求必须显式提供 JSON 
 | `intent` | 除上述公共项外允许的参数 | 行为与响应 |
 |---|---|---|
 | `count` | 无；启用年份过滤时另可 `scan_limit` | 等同旧 `count_only`，返回整数 |
-| `paths` | `limit`、`offset`、`include_meta`；启用年份过滤时另可 `scan_limit` | 旧路径查询，默认 `sort=name`、升序、`limit=50`、`offset=0`；`include_meta` 返回旧分页对象 |
-| `latest` | `limit`、`offset`、`include_meta`；启用年份过滤时另可 `scan_limit` | 固定按 `modified` 降序的旧路径查询，未给 `limit` 时为 `5` |
-| `largest` | `limit`、`offset`、`include_meta`；启用年份过滤时另可 `scan_limit` | 固定按 `size` 降序的旧路径查询，未给 `limit` 时为 `5` |
+| `paths` | `limit`、`offset`、`include_meta`、`fields`；启用年份过滤时另可 `scan_limit` | 旧路径查询，默认 `sort=name`、升序、`limit=50`、`offset=0`；`include_meta` 返回旧分页对象 |
+| `latest` | `limit`、`offset`、`include_meta`、`fields`；启用年份过滤时另可 `scan_limit` | 固定按 `modified` 降序的旧路径查询，未给 `limit` 时为 `5` |
+| `largest` | `limit`、`offset`、`include_meta`、`fields`；启用年份过滤时另可 `scan_limit` | 固定按 `size` 降序的旧路径查询，未给 `limit` 时为 `5` |
 | `summary` | `scan_limit` | 聚合扫描汇总，返回精简格式；默认 `query` 为字符串，`--guided` 下可为 2..8 个字符串的数组 |
 | `groups` | 必填 `group_by`；可选 `group_limit`、`scan_limit` | 原分组聚合，返回精简行数组 |
 | `sizes` | 必填 `group_by`；可选 `group_limit`、`scan_limit` | 原分组聚合，返回含大小统计的精简行数组 |
@@ -312,6 +328,7 @@ worker 的标准输入是 UTF-8 JSONL，每行一个 JSON 请求对象。标准�
 | 字段 | 类型与约束 |
 |---|---|
 | `query` | 必填字符串，非空白、无控制字符，语义同上；仅 `--guided` 的显式 `summary` 可为 2..8 个此类字符串的数组 |
+| `fields` | 可选小写、无空格的英文逗号分隔字段名字符串，1..8 个互不重复字段，顺序即输出键顺序。仅列表请求接受：无 `intent` 且未启用 `count_only`/`aggregate` 的旧请求，或 `intent` 为 `paths`、`latest`、`largest`；计数、聚合、分组、排名与其他 `intent` 均拒绝。详见下文“列表字段（`--fields` / `fields`）” |
 | `name_year` | 可选 RC2 年份过滤器。JSON 整数 `1900..2099`，只命中指定文件名年份的文件；与其余三种年份过滤字段互斥 |
 | `name_year_missing` | 可选 RC2 年份过滤器。JSON 布尔值只允许 `true`，只命中文件名未解析出年份的文件；与其余三种年份过滤字段互斥 |
 | `name_year_in` | 可选 RC3 年份集合过滤器。JSON 数组，含 `1..201` 个互不相同的整数 `1900..2099` 或 `null`；只命中集合中的文件名年份或无年份文件。与其余三种年份过滤字段互斥 |
@@ -357,11 +374,54 @@ worker 的标准输入是 UTF-8 JSONL，每行一个 JSON 请求对象。标准�
 
 PowerShell 7 中可将多行请求通过管道送给 `& $exe --instance 'WorkIndex' --worker`，需要 RC6 兼容归一化时改用 `& $exe --instance 'WorkIndex' --worker --normalize`，需要 RC7 引导模式时改用 `& $exe --instance 'WorkIndex' --worker --guided`，两者可同时给出；示例见根 [README.md](../README.md) 与上文 RC6、RC7 说明。
 
+## 列表字段（`--fields` / `fields`）
+
+CLI 用 `--fields 'name,size_bytes'`；JSONL 在请求顶层写 `"fields":"name,size_bytes"`，旧 Worker 与契约 Worker 同名。`--fields` 不能出现在 Worker 启动命令行，契约入口只在请求行内使用 `fields`。两者都用小写、无空格的英文逗号分隔字符串，可从下表任选 1 到 8 个字段，每个字段只能出现一次。
+
+| 字段 | 每项的值 |
+|---|---|
+| `full_path` | 完整路径。目录保留尾反斜杠 `\`，文件不带尾反斜杠 |
+| `name` | 文件名（含扩展名）或目录名，不含父路径和尾反斜杠 |
+| `dir` | 父目录路径，通常无尾反斜杠，盘根保留，如 `D:\` |
+| `extension` | 最后一个点后的扩展名，无点，保留原大小写，如 `a.tar.Gz` 得 `"Gz"`。目录、无扩展名、仅有一个前导点的名字（如 `.gitignore`）及末尾为点的名字均得 `""` |
+| `is_dir` | JSON 布尔值，目录为 `true`，文件为 `false` |
+| `size_bytes` | 文件大小（字节），空文件为 `0`；目录或大小未知时为 `null` |
+| `date_modified` | 修改时间，UTC 秒级字符串 `YYYY-MM-DDTHH:MM:SSZ`，未知为 `null` |
+| `date_created` | 创建时间，格式与 `date_modified` 相同，未知为 `null` |
+
+- **适用**：只有列表请求接受字段选择。旧 CLI/旧 Worker 的无 `intent` 请求须未启用 `count_only` 与 `aggregate`，`intent` 仅 `paths`、`latest`、`largest` 可用；契约 Worker 仅 `result` 为 `paths`、`page`、`all` 可用。计数、聚合、分组、排名（`top`、`top_each` 与契约 `top`）及 `compare` 一律拒绝该参数，其他组合返回 `INVALID_ARGUMENT`。
+- **严格校验**：重复字段（即使不相邻）、空串、空项、空白、大小写不符、未知字段，以及 JSON 数组、对象、数字均返回 `INVALID_ARGUMENT`，例如 `"name,dir,name"`、`"name, size_bytes"`、`["name"]`、`""`、`"name,"`。旧 CLI 退出码为 `3`，Worker 输出该行错误后继续处理后续行。
+- **顺序**：对象仅含所选键，键的输出顺序就是请求中字段的书写顺序；即使只选 `full_path` 也返回对象。省略字段选择时仍返回路径字符串。
+- **目录与 null**：目录命中输出 `is_dir:true`，`full_path` 保留尾反斜杠 `\`，`name` 不含父路径与尾反斜杠，`extension` 为 `""`，`size_bytes` 为 `null`。目录也可返回创建和修改时间。文件大小或任一时间未知时，相应字段为 `null`。
+- **UTC**：`date_modified`、`date_created` 为 UTC 秒精度字符串 `YYYY-MM-DDTHH:MM:SSZ`；分组与排名口径不同，`year` 是运行环境本地修改年。
+- **输出形状与预算**：指定字段后，顶层数组或分页对象的 `items` 中每个路径字符串换成一个对象；筛选、排序、条数、分页结构（`returned`、`limit`、`offset`、`has_more`、`next_offset`）、`matched`、`OUTPUT_LIMIT`、`SCAN_LIMIT_EXCEEDED` 与 `RESULT_LIMIT_EXCEEDED` 规则不变。`max_bytes` 按实际输出的完整 JSON（含键名、转义与末尾 LF）计算 UTF-8 字节，`all` 仍依次检查 `scan_limit`、`limit`、`max_bytes`，超限不返回部分结果；对象比纯路径更长，同一预算下更易触发 `OUTPUT_LIMIT`。
+
+契约 Worker 分页选择字段的请求与成功响应示意（目录与数值为占位）：
+
+```jsonl
+{"result":"page","where":"\"D:\\Docs\\\"","fields":"name,is_dir,extension,size_bytes","limit":2,"max_bytes":4096}
+```
+
+```json
+{"items":[{"name":"Archive.D","is_dir":true,"extension":"","size_bytes":null},{"name":"report.PDF","is_dir":false,"extension":"PDF","size_bytes":2048}],"matched":2,"returned":2,"limit":2,"offset":0,"has_more":false,"next_offset":null}
+```
+
+旧 CLI 与旧 Worker 的写法：
+
+```powershell
+& $exe --query 'file: "D:\Docs\" ext:pdf' --fields 'name,size_bytes' --limit 10
+& $exe --query 'file: "D:\Docs\" ext:pdf' --intent latest --fields 'date_modified,full_path' --limit 5
+```
+
+```json
+{"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"largest","fields":"size_bytes,name","limit":5,"include_meta":true}
+```
+
 ## 旧接口输出（响应不变）
 
-标准输出为 UTF-8，正常结果和错误均为 JSON。普通查询返回路径字符串数组，目录路径末尾带 `\`，无匹配返回 `[]`。`--count-only` 返回单个计数整数，例如 `0`。
+标准输出为 UTF-8，正常结果和错误均为 JSON。普通查询省略字段选择时返回路径字符串数组，目录路径末尾带 `\`，无匹配返回 `[]`；给出 `--fields`/`fields` 时顶层数组与分页对象的 `items` 中每项为字段对象（见“列表字段”），结构、条数与预算规则不变。`--count-only` 返回单个计数整数，例如 `0`。
 
-`--include-meta` 返回 `{items,returned,limit,offset,has_more,next_offset}`。`items` 是本页路径数组，`returned` 是实际返回条数，`limit`、`offset` 是本次生效值，`has_more` 表示后面是否还有匹配，还有匹配时 `next_offset` 为 `offset + returned`，否则为 `null`。无匹配时仍返回完整对象，`items` 为 `[]`、`returned` 为 `0`、`has_more` 为 `false`、`next_offset` 为 `null`。
+`--include-meta` 返回 `{items,returned,limit,offset,has_more,next_offset}`。`items` 是本页路径数组（给出字段选择时为字段对象数组），`returned` 是实际返回条数，`limit`、`offset` 是本次生效值，`has_more` 表示后面是否还有匹配，还有匹配时 `next_offset` 为 `offset + returned`，否则为 `null`。无匹配时仍返回完整对象，`items` 为 `[]`、`returned` 为 `0`、`has_more` 为 `false`、`next_offset` 为 `null`。
 
 启用 RC2 年份过滤时，响应结构不变，但 `items`、`returned`、`has_more`、`next_offset` 与 `--count-only` 的结果都针对过滤后的文件集合；目录不会出现在 `items` 中。
 
@@ -522,6 +582,8 @@ PowerShell 7 中可将多行请求通过管道送给 `& $exe --instance 'WorkInd
 
 ## 协议兼容
 
+`0.10.0-dev` 将 `--worker --contract` 结果契约入口由实验转为稳定，并在请求白名单中为 `paths`、`page`、`all` 新增 `fields`、为旧列表请求新增 `--fields`/`fields`，另新增只读连接检查 `--doctor`。旧 CLI、旧 `--worker`（含 `--normalize`、`--guided`）、旧 `--aggregate`、年份过滤、既有响应形态与错误码保持原样。`0.9.0` 的契约入口仍为实验性，RC2 至 RC7 的变更记录作为历史保留。以下为既有记录：
+
 `0.6.0-rc.7` 仅新增 Worker 启动选项 `--guided` 及其引导模式规则：显式 `top` 禁止 `group_by`，新增必填 `group_by` 的 `top_each`，显式 `summary` 的 `query` 可为 2..8 个字符串的数组。默认 Worker、普通 CLI、旧请求、旧 `--aggregate`、RC6 的 `--normalize`、输出与错误语义以及规范 `request.schema.json` 均不变。Schema 不包含 `--guided`、`top_each` 或数组 `query`，这些形态只在引导 Worker 的运行时校验中生效。
 
 `0.6.0-rc.6` 仅在可选的 `--worker --normalize` 启动模式下，对显式 `count`、`summary`、`groups`、`sizes`、`top` 忽略布尔 `include_meta:false`。默认 Worker、旧请求、普通查询 CLI、规范 Schema、年份集合过滤、输出与错误语义均完整沿用 `0.6.0-rc.5`；`0.6.0-rc.5` 本身沿用 `0.6.0-rc.3`。以下兼容声明保留为 RC3 的变更记录。
@@ -536,7 +598,7 @@ PowerShell 7 中可将多行请求通过管道送给 `& $exe --instance 'WorkInd
 - 只通过 Everything 1.5 的 SDK3 命名管道通信，指定实例不可用时不会回退默认实例。PathLilt 不重写或预解析 Everything 查询表达式，原生匹配语义由目标索引决定；除 RC2/RC3 年份过滤外，不增加独立的磁盘扫描或索引层。
 - 未启用年份过滤的普通查询可命中目录。启用任一年份过滤后目录永不命中；RC2 的 `name_year` 只支持精确年份 `1900..2099` 或缺失，RC3 的集合字段支持选择至多 201 个不同年份或无年份项，但不支持年份范围、通配年份或按修改时间过滤。文件名年份来自文件名本体，与按 Windows 本地修改时间计算的 `year` 不同。
 - 输出属性受 Everything 返回数据约束。缺失大小表现为 `unknown_size` 增加、`size_bucket:"unknown"` 或 `size_bytes:null`，缺失修改时间表现为 `year:null` 或 `modified_utc:null`；缺失排名属性时不参与对应排名。`modified_utc` 使用 UTC，分组维度 `year` 使用运行环境本地时区。
-- 单页 `limit` 最大 `50000`，`scan_limit` 最大 `250000`，JSONL 每行不含 LF 最多 `65536` 字节，`max_bytes` 只限制成功输出的 UTF-8 字节数。PathLilt 不提供自动翻页、字段对象封装或离线缓存，批量分页需由调用方使用 `offset`/`limit` 完成。
+- 单页 `limit` 最大 `50000`，`scan_limit` 最大 `250000`，JSONL 每行不含 LF 最多 `65536` 字节，`max_bytes` 只限制成功输出的 UTF-8 字节数。PathLilt 不提供自动翻页或离线缓存，批量分页需由调用方使用 `offset`/`limit` 完成；`fields` 只把命中项换成所选键的对象，不改变筛选、排序、条数或分页规则。
 - RC7 引导模式的数组 `summary` 每行限 2..8 个查询，同一行完全相同的查询字符串只读取一次；去重不跨行，也不提供快照。整行 `max_bytes` 约束整个数组响应，任一查询失败则整行报错，Worker 继续处理后续行。
 
 **性能提醒**
@@ -564,7 +626,7 @@ pwsh -NoProfile -File native/build.ps1 -Fetch -Zig <zig.exe>
 pwsh -NoProfile -File native/package-skill.ps1 -Destination .\outputs\pathlilt
 ~~~
 
-打包目录包含 `bin/pathlilt.exe`、`SKILL.md`、查询速查和许可材料。`pathlilt/references/queries.md` 必须存在。脚本也会复制源目录中已有的 `request.schema.json`。
+打包目录包含 `bin/pathlilt.exe`、`SKILL.md`、可选用的 PowerShell 7.5+ 脚本 `scripts/Find-PathLilt.ps1`、查询速查和许可材料。`pathlilt/references/queries.md` 必须存在。脚本也会复制源目录中已有的 `request.schema.json`。
 
 `-Destination` 必须指向新目录。脚本在临时目录中核对 `pathlilt.exe --version` 和 `SKILL.md` 的版本，验证通过后才创建目标目录。若版本不符，请先重新构建。
 

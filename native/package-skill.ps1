@@ -26,6 +26,7 @@ $files = [ordered]@{
     'LICENSE' = $licenseSource
     'bin/pathlilt.exe' = $exeSource
     'references/queries.md' = $queriesSource
+    'scripts/Find-PathLilt.ps1' = Join-Path $skillDir 'scripts/Find-PathLilt.ps1'
 }
 foreach ($name in $requiredLicenseNames) {
     $files["licenses/$name"] = Join-Path $licensesSource $name
@@ -34,12 +35,6 @@ foreach ($source in @($files.Values) + $thirdPartySource) {
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Missing required file: $source"
     }
-}
-foreach ($file in Get-ChildItem -LiteralPath $licensesSource -Filter '*.txt' -File) {
-    $files["licenses/$($file.Name)"] = $file.FullName
-}
-foreach ($file in Get-ChildItem -LiteralPath $referencesSource -Filter '*.md' -File) {
-    $files["references/$($file.Name)"] = $file.FullName
 }
 if (Test-Path -LiteralPath $schemaSource -PathType Leaf) {
     $files['references/request.schema.json'] = $schemaSource
@@ -87,7 +82,7 @@ try {
     [void][IO.Directory]::CreateDirectory($stagingPath)
     $stagingCreated = $true
 
-    foreach ($dir in @('bin', 'licenses', 'references')) {
+    foreach ($dir in @('bin', 'licenses', 'references', 'scripts')) {
         [void][IO.Directory]::CreateDirectory((Join-Path $stagingPath $dir))
     }
     foreach ($entry in $files.GetEnumerator()) {

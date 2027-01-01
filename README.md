@@ -1,183 +1,169 @@
-# PathLilt
+<h1 align="center">
+  <img src="assets/banner.svg" width="100%" alt="PathLilt">
+</h1>
 
-PathLilt 是本机文件检索工具，以 C17 编写，通过 Everything SDK3 命名管道只读查询本机正在运行的 Everything 当前索引。程序不使用 `ES.exe`。
+<p align="center">
+  <strong>在 Windows 上用 Everything 查文件，直接得到脚本和智能体能用的 JSON。</strong>
+</p>
 
-PathLilt 适用于 Windows x64 与 Everything 1.5。当前稳定版 `0.9.0` 的 JSONL 接口支持计数、合计、分组、排名、逐项比较及带总数的分页。
+<p align="center">
+  <a href="https://github.com/SiranC0913/PathLilt/releases/tag/v0.9.0">下载 v0.9.0</a> ·
+  <a href="pathlilt/SKILL.md">Agent Skill</a> ·
+  <a href="pathlilt/references/queries.md">查询速查</a> ·
+  <a href="native/README.md">接口手册</a> ·
+  <a href="CHANGELOG.md">更新日志</a>
+</p>
 
-从旧版升级后，可用实验接口 `--worker --contract` 的 `all` 一次读取完整清单。若命中数超过指定上限，只返回错误，不返回部分路径。
+PathLilt 只读本机 Everything 索引。你可以找出最近修改的 5 份报告，按年份汇总文件大小，或比较两组目录。只想知道数量和总大小时，一条汇总请求就够了，无须把几千条路径交给脚本或模型逐一处理。
 
-## 下载与校验
+**运行条件**　Windows x64 和已启动、已建立索引的 Everything 1.5。下文示例使用 PowerShell 7。预编译程序无需安装 Python、Node.js 或编译器。
 
-从 [v0.9.0 发布页](https://github.com/SiranC0913/PathLilt/releases/tag/v0.9.0) 下载 Windows x64 技能包和 SHA-256 校验文件。在下载目录用 PowerShell 7 校验后解压到新目录。
+> [!NOTE]
+> **正式版 v0.9.0** 可直接下载，支持下文前三个查询示例。**主分支 0.10.0-dev** 另有字段选择、创建时间、连接诊断和 PowerShell 对象管道。`--worker --contract` 在 v0.9.0 中为实验接口，在主分支中已稳定。
 
-~~~powershell
+## 快速开始
+
+从 [v0.9.0 发布页](https://github.com/SiranC0913/PathLilt/releases/tag/v0.9.0) 下载 [Windows x64 技能包](https://github.com/SiranC0913/PathLilt/releases/download/v0.9.0/PathLilt-0.9.0-skill-win-x64.zip) 和 [SHA-256 校验文件](https://github.com/SiranC0913/PathLilt/releases/download/v0.9.0/PathLilt-0.9.0-SHA256SUMS.txt)，放在同一目录。在该目录运行以下命令。
+
+```powershell
 $zip = 'PathLilt-0.9.0-skill-win-x64.zip'
-$actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
-$expected = Get-Content -Raw -LiteralPath 'PathLilt-0.9.0-SHA256SUMS.txt' -ErrorAction Stop
-if ($expected.Trim() -ine "$actual  $zip") { throw 'SHA-256 校验失败' }
-if (Test-Path -LiteralPath '.\pathlilt-0.9.0') { throw '解压目录已存在' }
-Expand-Archive -LiteralPath $zip -DestinationPath '.\pathlilt-0.9.0' -ErrorAction Stop
-$pl = (Resolve-Path '.\pathlilt-0.9.0\pathlilt\bin\pathlilt.exe').Path
+$sum = 'PathLilt-0.9.0-SHA256SUMS.txt'
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
+$expected = Get-Content -LiteralPath $sum -Raw -ErrorAction Stop
+if ($expected.Trim() -ine "$hash  $zip") { throw 'SHA-256 校验失败' }
+
+$dest = '.\pathlilt-0.9.0'
+if (Test-Path -LiteralPath $dest) { throw '请改用新的解压目录' }
+Expand-Archive -LiteralPath $zip -DestinationPath $dest -ErrorAction Stop
+$pl = (Resolve-Path "$dest\pathlilt\bin\pathlilt.exe").Path
 & $pl --version
-& $pl --query 'file: ext:pdf' --intent count
-~~~
+```
 
-版本应为 `PathLilt 0.9.0`。计数命令返回索引中 PDF 文件的数量。安装时复制解压出的整个 `pathlilt` 文件夹，先备份已有的同名目录。从源码构建和打包的步骤见下文。
+看到 `PathLilt 0.9.0` 即可继续。命令行直接使用上面的 `$pl`。要让智能体发现它，请将解压后的整个 `pathlilt` 文件夹复制到智能体的技能目录，保留 `SKILL.md` 与 `bin` 的相对位置。升级前请先备份同名目录。
 
-默认 [Skill](pathlilt/SKILL.md) 使用 `--worker --normalize --guided`。未指定年份口径会先询问，明确后再按文件名年份、修改年份或连续字样查询。统计结果取决于查询范围，建议在重要检索中说明目录、文件类型和必须连续出现的词。
+## 三个常用查询
 
-使用 JSONL 的调用方可按 [请求结构](pathlilt/references/request.schema.json) 预检带 `intent` 的请求。该 Schema 本版未变，仍拒绝 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta`，也不包含 `--guided` 专用的 `top_each` 与数组 `query`；预检时应继续按默认严格请求书写，最终以原生校验为准。
+以下例子查询当前索引。只查某个目录时，可将带尾反斜杠的绝对路径放进双引号，例如 `'file: "D:\Docs\" ext:pdf'`。只查直属项时用 `parent:"D:\Docs\"`。
 
-## 按结果查询（实验接口）
+### 1. 找最近修改的 5 份 PDF 报告
 
-可选的 `--worker --contract` 每行接受一条 JSON 请求。以下示例沿用上面的 `$pl`。下面先统计 PDF 和 DOCX 的并集，再按原顺序分别汇总，最后读取第一页。
+```powershell
+& $pl --query 'file: ext:pdf 报告' --intent latest --limit 5
+```
 
-~~~powershell
+结果是按修改时间降序排列的路径数组。换成 `largest` 就按大小排序。只想统计份数时，用 `--intent count` 并去掉 `--limit`。
+
+### 2. 分别统计两组文件，再算去重总数
+
+假设一份文件名为 `项目预算与决算.pdf`。它应该同时出现在两组统计中，算总数时只算一份。把两条 JSON 请求送入同一个 Worker，每行会得到一条独立响应。
+
+```powershell
 @(
-  '{"result":"count","where":["file: ext:pdf","file: ext:docx"]}'
-  '{"result":"compare","where":["file: ext:pdf","file: ext:docx"]}'
-  '{"result":"page","where":"file: ext:pdf;docx","limit":10}'
+  '{"result":"compare","where":["file: ext:pdf 预算","file: ext:pdf 决算"]}'
+  '{"result":"count","where":["file: ext:pdf 预算","file: ext:pdf 决算"]}'
 ) | & $pl --worker --contract
-~~~
-
-每页检查匹配总数 `matched` 和本页实际条数 `returned`。若 `has_more` 为真，将 `next_offset` 作为下一次请求的 `offset`。跨页期间索引可能变化，即使总数相同也可能出现成员替换。完整字段与边界见[原生接口说明](native/README.md)，常用写法见[查询速查](pathlilt/references/queries.md)。
-
-`all` 仅用于 `--worker --contract`。若只接受一次取回完整清单而不分批，可以发送 `{"result":"all","where":"file: ext:pdf","limit":100}`。`all` 必须显式给出 `limit`（`1..50000`，无默认值），禁止 `offset`（写 `offset:0` 也拒绝），也不能带 `by`、`n`、`order`。成功时返回按名称升序的完整路径数组，无元数据，与未截断的 `paths` 响应逐字节相同。未带年份字段时 `limit` 计入目录命中（目录路径以 `\` 结尾）；带年份字段时先按 `scan_limit` 检查含目录的全部候选，`limit` 只计本地过滤后命中的文件。判定顺序固定为先 `scan_limit`、再实际命中数、最后输出预算：候选超过 `scan_limit` 返回 `SCAN_LIMIT_EXCEEDED`，命中数超过 `limit` 返回 `RESULT_LIMIT_EXCEEDED`（`message` 为 `"matched count exceeds limit"`），成功响应超过 `max_bytes` 返回 `OUTPUT_LIMIT`；三者 `error.exit` 均为 `3`，都不输出部分结果，Worker 输出该行错误后继续处理后续行。需要分批取回或先知道总数时改用 `page`；核对已有清单时可将上次 `matched` 作为 `limit` 复读一次，0.7.0 则用 `page` 一次复读并检查 `has_more=false`、`next_offset=null`。
-
-## 兼容接口速览
-
-- 旧查询使用 `--query TEXT`，可按 `name`、`path`、`size`、`extension`、`modified`、`created` 排序，支持 `--descending`、`--limit 1..50000`、`--offset`、`--include-meta`、`--count-only`。
-- 完整聚合使用无值的 `--aggregate`。`--group-by` 可从 `extension`、`directory`、`year`、`size_bucket`、`name_year` 组合。`--scan-limit` 默认 `100000`，范围 `1..250000`。
-- 精简 intent 包括 `count`、`paths`、`latest`、`largest`、`summary`、`groups`、`sizes`、`top`。出现 `--intent` 后不得混入未列出的旧参数、显式 `aggregate`、`count_only`、`sort` 或 `descending`。
-- JSONL Worker 使用 `--worker` 启动，可选 `--instance NAME`、`--normalize` 与 `--guided`。标准输入每行一个 UTF-8 JSON 请求，单行上限 65536 字节，标准输出逐行返回结果或该行错误。公开请求结构参考位于 `pathlilt/references/request.schema.json`，打包 Skill 后位于 `references/request.schema.json`。实际可接受字段、组合及错误行为以对应启动模式的运行时校验为准；需要兼容显式 `include_meta:false` 时使用 `--normalize`，需要引导式排名或数组 `summary` 时使用 `--guided`。
-- 输出上限由 CLI 的 `--max-bytes N` 或 Worker 的 `max_bytes` 设置，范围 `128..16777216`。成功结果超过上限时返回 `OUTPUT_LIMIT` 和退出码 `3`，不返回部分数据。
-
-### Worker 归一化
-
-默认 `--worker` 保持严格校验。使用 `--worker --normalize` 启动后，仅当请求显式提供 `intent` 且其值为 `count`、`summary`、`groups`、`sizes` 或 `top`，同时顶层 `include_meta` 是 JSON 布尔值 `false` 时，Worker 在检查类型和重复字段后、检查意图允许的字段前忽略该成员；有效参数、查询结果和输出结构不变。
-
-该选项不放宽其他输入。`include_meta:true` 和非布尔值不因 `--normalize` 变为允许，无显式 `intent` 的聚合请求仍拒绝 `include_meta:false`，`paths`、`latest`、`largest` 继续遵循原有 `include_meta` 规则；其他未允许字段、错误类型和缺失的必填参数也照常拒绝。`--normalize` 只能与 `--worker` 一起使用。`request.schema.json` 保持严格且未被修改，按 Schema 预检仍须省略上述五个 intent 的 `include_meta`。例如：
-
-```powershell
-'{"query":"file: ext:log","intent":"summary","include_meta":false}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --normalize
 ```
 
-### Worker 引导模式
+第一行按输入顺序返回两份汇总，包括文件数与总字节数。第二行返回并集的命中数。核对汇总时先看 `complete`，再看 `unknown_size`。后者非零意味着有文件大小未知。
 
-`--guided` 只能与 `--worker` 一起使用，可与 `--instance NAME`、`--normalize` 同用，不能用于普通 `--query` CLI，也不是 JSONL 请求字段。省略 `--guided` 时，默认 Worker 的字段和返回值完全不变。
-
-- 引导 Worker 中，`intent=top` 只表示整体排名，出现 `group_by` 时拒绝；缺少 `group_by` 时 `group_limit` 也按原规则拒绝。
-- 各组分别排名使用 `intent=top_each`，必须提供 `group_by`。`top` 必填，`rank`、`group_limit`、`scan_limit` 的取值规则沿用 `top`，返回分组 `top` 的精简行结构；与 `--normalize` 同用时，布尔 `include_meta:false` 按 `top` 的规则忽略。默认 Worker 不识别 `top_each`。
-- 引导 Worker 中，显式 `intent=summary` 的 `query` 可改为包含 2..8 个字符串的数组。`scan_limit`、`max_bytes` 与年份筛选字段对该行所有查询共用，仍须满足原有类型、范围与互斥规则。
-- 数组 `summary` 返回一个 JSON 数组，元素顺序与 `query` 一致，每项使用普通 `summary` 的精简对象结构。同一行中相同的查询字符串只读取一次，并在对应位置复用同一结果。
-- `max_bytes` 约束整条成功 JSON 与末尾 LF，不按单项计算。任一查询失败时，该行只返回一个错误对象，不返回部分 `summary`，Worker 继续处理后续行。
-- 去重只限同一行，不跨行缓存；结果也不是快照。每个唯一查询读取请求处理时的当前索引状态，不保证同一次数组请求中的各项来自同一冻结时点。
+### 3. 一次取齐，或按页取回
 
 ```powershell
-'{"query":"file: ext:log","intent":"top","top":3}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --guided
-'{"query":"file: ext:log","intent":"top_each","top":2,"group_by":"extension"}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --guided
-'{"query":["file: ext:log","file: ext:pdf"],"intent":"summary"}' | & .\outputs\pathlilt\bin\pathlilt.exe --worker --guided
+'{"result":"all","where":"file: ext:pdf 报告","limit":100}' |
+  & $pl --worker --contract
 ```
 
-### 年份筛选
-
-- CLI 使用 `--name-year N`、`--name-year-missing`、`--name-year-in LIST` 或 `--name-year-not-in LIST`。
-- JSON 顶层字段使用 `name_year`（整数 `1900..2099`）、`name_year_missing`（仅接受 `true`）、`name_year_in` 或 `name_year_not_in`，四者至多出现一个，旧行为不变。
-- `name_year_in` 与 `name_year_not_in` 的值为 1..201 个互不相同的整数（`1900..2099`）或 `null`，例如 `[2023,2025,null]`。CLI 列表用逗号分隔的年份或 `missing` 表示，如 `--name-year-in '2023,2025,missing'`、`--name-year-not-in '2024,2026'`，不允许空格、前导零或空项。
-- `name_year_in` 仅保留所列名称年份或 `null`。`name_year_not_in` 默认保留无年份文件，只有列表包含 `null`（CLI 为 `missing`）时才排除无年份文件。`name_year` 按现有文件名年份识别结果筛选文件，`name_year_missing` 用于筛选未识别出年份的文件。
-- 年份筛选适用于全部 intent、聚合和旧查询接口，现有必填 `query` 不变。启用年份筛选后只命中文件，目录永不命中。
-- 启用年份筛选后，程序保留原 SDK 查询和排序，先完整取得候选（含目录），再在本地执行年份过滤，之后完成分页、计数、聚合或排名。
-- 启用年份筛选时，`scan_limit` 默认 `100000`，可显式设置为 `1..250000`，CLI 使用 `--scan-limit N`。非聚合请求仅在年份筛选生效时可设置 `scan_limit`。候选数量超过上限时返回 `SCAN_LIMIT_EXCEEDED` 和退出码 `3`，禁止返回部分答案。
-- 未启用年份筛选时，旧接口的查询与结果行为保持不变。
-
-`--query` 是 Everything 原生表达式，PathLilt 不预先验证其语法。默认也命中目录，只查文件时加 `file:`。启用年份筛选后目录始终不命中。指定 `--instance NAME` 时只连接该实例，不可用则返回 `EVERYTHING_NOT_RUNNING` 和退出码 `8`，不会回退到默认实例。`--instance` 仅用于启动，不写入 Worker 请求。
-
-未启用年份筛选时，聚合的 `matched`、`scanned` 含目录，`files`、`folders` 只拆分实际取回的子集。`complete=false` 表示只覆盖 `scan_limit` 内的部分命中，`groups_truncated=true` 只表示显示截断。目录和缺失属性不参与相应的大小统计或排名。
-
-## 从 GitHub 获取、构建与打包
-
-下载当前分支的源码归档并解压，或克隆仓库并切换到该分支。以下命令均在源码根目录运行。
-
-环境要求为 Windows x64、PowerShell 7 或更高版本、Zig `0.13.0`，以及正在运行并已建立索引的 Everything 1.5。将 `-Zig` 后的占位符替换为本机 `zig.exe` 路径，在源码根目录执行：
+如果命中 101 份，`all` 只返回 `RESULT_LIMIT_EXCEEDED`，不会交付前 100 份。允许分批取回时，改用 `page`。
 
 ```powershell
-pwsh -NoProfile -File .\native\build.ps1 -Fetch -Zig '<本机 zig.exe 路径>'
+'{"result":"page","where":"file: ext:pdf 报告","limit":20,"offset":0}' |
+  & $pl --worker --contract
 ```
 
-`-Fetch` 仅在缺少依赖时访问上游，下载和提取内容均按脚本中的固定 SHA-256 校验。已有匹配缓存时可省略。脚本会拒绝错误哈希或非 `0.13.0` 的 Zig。构建产物为 `pathlilt.exe`。
+| 需要判断什么 | 看哪个字段 |
+| --- | --- |
+| 一共有多少条，本页拿到多少条 | `matched` 和 `returned` |
+| 是否继续 | `has_more` 为真时，将 `next_offset` 用作下次的 `offset` |
+| 能否把空页当作没有命中 | 只有第一页成功且 `matched=0` 才能这样判断 |
 
-### SDK 工作副本补丁
+**跨页没有快照。** 即使总数没变，索引中的成员也可能被替换。出现重复、断页或总数变化时，请从头重查。对完整性要求高且条数可控的清单，优先用 `all`。
 
-构建不修改缓存中的上游 Everything SDK3 源码，只修补并编译工作副本：
+## 主分支新功能
 
-1. 将 `_everything3_read_journal` 的旧前向声明替换为与实际定义一致的回调签名。
-2. `native\sdk-compat.ps1` 校验比较器原型、排序调用点和二分查找调用点各恰好出现一次，插入 `pathlilt_compare` 适配函数，并让两个调用点改用该适配函数。
+下面的命令需要从源码构建的 **0.10.0-dev**。构建方法见下节。
 
-补丁前后会核对文本。签名数量、原型或调用点不符合预期，或出现非预期改写时，构建终止。
-
-### Skill 打包
-
-先完成构建，再执行：
+### 只返回需要的属性
 
 ```powershell
-pwsh -NoProfile -File .\native\package-skill.ps1 -Destination .\outputs\pathlilt
+$pl = (Resolve-Path '.\outputs\pathlilt\bin\pathlilt.exe').Path
+& $pl --doctor
+& $pl --query 'file: ext:pdf' --fields 'name,size_bytes,date_created' --limit 1
 ```
 
-`-Destination` 必须指向新目录。脚本核对 `bin/pathlilt.exe --version` 与 `SKILL.md` 的版本，复制和验证全部通过后才创建目标目录。若版本不符，请先重新构建。
+`--doctor` 检查连接和搜索，不打印命中数或路径。第二条命令的示例结果如下。
 
-打包目录还包含 `LICENSE`、`THIRD-PARTY.md`、`licenses/` 与必需的 `references/queries.md`。源目录中如有 `references/request.schema.json`，脚本也会一并复制。
+```json
+[{"name":"年度报告.pdf","size_bytes":245760,"date_created":"2026-05-18T09:30:00Z"}]
+```
 
-### 安装到 Agent
+还可选 `full_path`、`dir`、`extension`、`is_dir` 和 `date_modified`。时间采用 UTC，未知的大小或时间用 `null`。省略 `--fields` 时仍返回路径字符串。JSONL 请求在顶层写 `"fields":"name,size_bytes"`，适用于列表类请求。
 
-PathLilt 无需系统级安装，也无需修改全局 `PATH`。以下步骤以当前分支从源码构建并打包得到的 `outputs\pathlilt` 为例。手工安装时复制整个打包目录，不要只复制可执行文件。可供支持该目录约定的 Agent 发现的位置是 `$env:USERPROFILE\.agents\skills\pathlilt`，即 `%USERPROFILE%\.agents\skills\pathlilt`。其他 Agent 使用各自的技能根目录。复制前确认目标不存在，或自行备份，避免覆盖已有内容。
+### 把结果交给 PowerShell 管道
 
-将 `$pl` 设为安装后的实际可执行文件路径。`--version` 应输出 `PathLilt 0.9.0`：
+可选脚本需要 PowerShell 7.5 或更新版本。下面只查当前目录直属的 PDF 和 DOCX 文件，按大小降序取前 10 份。
 
 ```powershell
-$pl = '<pathlilt.exe 实际路径>'
-& $pl --version
-& $pl --query 'file: ext:log' --name-year 2024 --intent count --max-bytes 8192 | ConvertFrom-Json
-& $pl --query 'file: ext:log' --name-year-in '2023,2025,missing' --intent count --max-bytes 8192 | ConvertFrom-Json
-& $pl --query 'file: ext:log' --name-year-not-in '2024,2026' --intent paths --limit 20 --max-bytes 8192 | ConvertFrom-Json
-& $pl --query 'file: ext:log' --aggregate --top 5 | ConvertFrom-Json
-'{"query":"file: ext:log","intent":"summary","include_meta":false}' | & $pl --worker --normalize
-'{"query":"file: ext:log","intent":"top_each","top":2,"group_by":"extension"}' | & $pl --worker --guided
-'{"query":["file: ext:log","file: ext:pdf"],"intent":"summary"}' | & $pl --worker --guided
+$find = '.\outputs\pathlilt\scripts\Find-PathLilt.ps1'
+$options = @{
+  Root = $PWD.Path
+  NoRecurse = $true
+  Type = 'File'
+  Ext = 'pdf', 'docx'
+  Sort = 'Size'
+  Descending = $true
+  Limit = 10
+}
+& $find @options -Fields name,size_bytes,date_created -AsObject |
+  Format-Table -AutoSize
 ```
 
-## 冒烟测试
+去掉 `-AsObject` 可获得 JSON 文本。脚本提供常用的范围、排序、分页与字段选项，完整参数见[脚本用法](pathlilt/references/queries.md#连接检查与-powershell-脚本)。
 
-完成构建后，在公开源码根目录运行不查询真实索引、不联网的默认检查：
+## 从源码构建
+
+克隆仓库或下载源码并解压。在仓库根目录打开 PowerShell 7，准备 Zig **0.13.0**。以下命令假定 `zig.exe` 已在 PATH 中。
 
 ```powershell
-pwsh -NoProfile -File ./smoke-test.ps1
+$zig = (Get-Command zig.exe -ErrorAction Stop).Source
+.\native\build.ps1 -Fetch -Zig $zig
+.\native\package-skill.ps1 -Destination .\outputs\pathlilt
+.\smoke-test.ps1 -Exe .\outputs\pathlilt\bin\pathlilt.exe
 ```
 
-脚本会在源码根目录和 `work` 下查找 `pathlilt.exe`，也可用 `-Exe` 指定实际路径。默认命令检查 `PathLilt 0.9.0` 的版本输出及 CLI 与 Worker 的离线行为，包括年份参数校验、默认 Worker 的严格拒绝、`--worker --normalize` 对目标意图的 `include_meta:false` 放行，以及 `--guided` 的启动限制、`top`/`top_each` 组合和数组 `summary` 参数校验。离线部分使用无效实例，确认合法请求通过参数校验后返回 `EVERYTHING_NOT_RUNNING`，非法组合仍返回 `INVALID_ARGUMENT`。确认本机 Everything 1.5 正在运行且已建立索引后，可显式运行真实索引检查：
+`-Fetch` 下载缺少的依赖并校验固定的 SHA-256，已有匹配缓存时可省略。脚本只修补 SDK 的构建副本。打包会核对程序与 Skill 版本，目标必须是新目录。
+
+默认测试检查离线行为。若本机 Everything 已索引临时目录，可运行下面的实时测试。它会创建合成样本，测试结束后清理。
 
 ```powershell
-pwsh -NoProfile -File ./smoke-test.ps1 -Live
+.\smoke-test.ps1 -Exe .\outputs\pathlilt\bin\pathlilt.exe -Live
 ```
 
-`-Live` 会在本机临时目录创建并清理合成文件和年份样本，再查询 Everything 当前索引，覆盖年份筛选、目录排除、候选上限和失败关闭，并核对 `--worker --normalize` 对 `count`、`summary`、`groups`、`sizes`、`top` 的返回结果与严格模式等价请求是否一致。它还会核对引导 Worker 的整体 `top`、分组 `top_each`、有序数组 `summary` 及重复查询去重结果与默认 Worker 的等价基线。未确认可以查询真实索引时不要使用 `-Live`。
+## 接口与边界
 
-## 限制
+| 入口 | 适合的任务 |
+| --- | --- |
+| `--query` | 一次查询。用 `--intent` 选择计数、汇总、分组或排名 |
+| `--worker --contract` | 按结果写 `result` 与 `where`，可选 `count`、`total`、`top`、`paths`、`page`、`all`、`compare` |
+| `--worker` | 复用已有的 `query` 与 `intent` 请求。[请求 Schema](pathlilt/references/request.schema.json) 只校验带 `intent` 的严格模式 |
+| `--worker --normalize --guided` | 默认 Skill 采用的入口，支持分组内排名和多组汇总 |
 
-- 运行环境仅限 Windows x64 与正在运行、已建立索引的 Everything 1.5。已验证基线为 Windows x64 与 Everything `1.5.0.1424b`，其他系统、架构或 Everything 版本未验证，也不支持 Everything 1.4、离线索引或未运行的实例。
-- 只读取本机 Everything 当前索引的命中项及其元数据，不递归遍历磁盘，不搜索文件内容，不提供快照、离线索引或独立解析 Everything 索引文件的能力。Worker 的请求去重只在单行内生效，不跨行缓存，也不冻结索引状态。
-- 未被 Everything 索引、被其排除规则过滤、位于离线卷或索引尚未更新的内容不在结果中。返回路径和元数据以 Everything 为准。
-- 年份筛选仍需先取得完整候选，候选数量受 `scan_limit` 限制，超过上限会失败。筛选先于分页、计数、聚合和排名，也不支持用范围简写或通配符代替集合枚举。输出上限或候选上限错误都不等于空结果。
-- 单页 `limit` 最大 `50000`，`scan_limit` 最大 `250000`，JSONL 单行上限为 `65536` 字节，`max_bytes` 范围为 `128..16777216`。这些上限不会自动扩展现有索引或产生分页。
-- 返回路径仅作数据处理，调用方不得拼接为命令或脚本执行。
+- **检索范围** 取决于 Everything 当前索引及排除规则。PathLilt 不搜索文件正文，也不提供离线索引。已验证的环境为 Windows x64 和 Everything 1.5.0.1424b。
+- **时间口径** 按文件名年份统计用 `name_year`，按本地修改年份分组用 `year`，只找名称含“2025”的文件则直接搜字样。详见[年份筛选](pathlilt/references/queries.md#名称年份筛选)。
+- **容量限制** 单页最多 50,000 条，扫描候选最多 250,000 条。JSONL 单行最多 65,536 字节。`max_bytes` 限制成功响应的 UTF-8 字节数，含末尾换行。超限错误不能当作空结果。
+- **隐私** 程序经本机命名管道访问 Everything，无遥测。查询和输出可能含敏感信息。请将路径作为数据处理，勿拼接执行。提交问题时只附脱敏的最小示例。
 
-## 许可、来源与隐私
+---
 
-PathLilt 自有代码采用 MIT 许可证，版权为 `Copyright (c) 2026 PathLilt contributors`，全文见根目录 `LICENSE`。第三方组件、版本、许可及来源清单以根目录 `deps/sources.csv` 为准。分发含第三方组件的二进制时，必须保留相应版权和许可材料。公开源码不随附上游源码，显式使用 `-Fetch` 时由构建脚本按固定校验值获取缓存。
+<img src="assets/pathlilt.svg" width="24" height="24" alt="" align="left">
 
-PathLilt 自身不联网、不采集遥测、设备标识或用户标识，也不写入日志文件或持久缓存。运行时，查询文本、可选实例名和参数经本机命名管道交给 Everything，完整路径、大小、修改时间等以 UTF-8 JSON 写到标准输出。Everything 自身的索引及网络行为由其安装和设置决定。
-
-路径和元数据可能泄露目录名、文件名、项目名称及使用习惯。请将查询、标准输出、调用方日志和截图按敏感数据处理，勿公开真实路径、用户名、主机名、内部共享路径、令牌或完整原始日志。提交示例时使用合成路径并脱敏。返回值只作数据，不执行路径内容。
-
-只有显式运行带 `-Fetch` 的构建脚本才会访问上游依赖。默认烟测不联网、不查询真实索引。`-Live` 只在本机创建并清理临时合成文件，再通过命名管道查询本机 Everything。
-
-反馈问题请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 并使用[故障报告模板](.github/ISSUE_TEMPLATE/bug_report.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+[参与开发](CONTRIBUTING.md) · [报告问题](.github/ISSUE_TEMPLATE/bug_report.md) · [MIT 许可](LICENSE) · [第三方声明](native/THIRD-PARTY.md) · [依赖来源](deps/sources.csv)

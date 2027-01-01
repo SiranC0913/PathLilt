@@ -50,6 +50,10 @@ void free_row(AggRow *row);
 bool own_path(AggRow *row, Error *err);
 yyjson_mut_val *row_key(yyjson_mut_doc *doc, const AggRow *row, uint32_t by);
 yyjson_mut_val *row_path(yyjson_mut_doc *doc, const AggRow *row);
+bool append_projection(const Request *req, const EVERYTHING3_RESULT_LIST *results,
+                       SIZE_T index, const wchar_t *path, size_t length,
+                       yyjson_mut_doc *doc, yyjson_mut_val *items,
+                       uint64_t *minimum_bytes, Error *err);
 yyjson_mut_val *row_item(yyjson_mut_doc *doc, const AggRow *row);
 bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *results,
                        yyjson_mut_doc *doc, Error *err);
