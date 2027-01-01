@@ -274,6 +274,8 @@ static bool retain_candidate(Group *group, AggRow *row,
             group->top_rows = grown;
             group->top_capacity = capacity;
         }
+        if (!own_path(row, err))
+            return false;
         group->top_rows[group->top_count++] = *row;
         memset(row, 0, sizeof(*row));
         if (group->top_count == (size_t)top) {
@@ -284,6 +286,8 @@ static bool retain_candidate(Group *group, AggRow *row,
         return true;
     }
     if (compare_rows(order, row, &group->top_rows[0]) < 0) {
+        if (!own_path(row, err))
+            return false;
         free_row(&group->top_rows[0]);
         group->top_rows[0] = *row;
         memset(row, 0, sizeof(*row));
@@ -405,6 +409,7 @@ static void capture_group_key(Group *group, AggRow *row)
 {
     group->key = *row;
     group->key.path = NULL;
+    group->key.borrowed_path_length = 0;
     group->key.size = UINT64_MAX;
     group->key.modified = UINT64_MAX;
     row->directory = NULL;
@@ -774,9 +779,10 @@ bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *result
     }
     order = (RowOrder){ 0, req->top, req->rank };
 
+    AggScratch scratch;
+
     for (index = 0; index < scanned_size; ++index) {
         AggRow row = {0};
-        wchar_t extension_scratch[AGGREGATE_EXTENSION_SCRATCH];
 
         if (Everything3_IsFolderResult(results, index)) {
             if (name_year_filter)
@@ -787,8 +793,7 @@ bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *result
             }
             continue;
         }
-        if (!load_row_scratch(&row, results, index, req, extension_scratch,
-                              AGGREGATE_EXTENSION_SCRATCH, err)) {
+        if (!load_row_scratch(&row, results, index, req, &scratch, err)) {
             free_row(&row);
             if (err != NULL) {
                 if (err->code == NULL)
@@ -880,12 +885,20 @@ bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *result
             if (!has_rank(&row, req->rank)) {
                 free_row(&row);
             } else if (row_count < (size_t)req->top) {
+                if (!own_path(&row, err)) {
+                    free_row(&row);
+                    goto done;
+                }
                 rows[row_count++] = row;
                 if (row_count == (size_t)req->top) {
                     for (size_t start = row_count / 2; start > 0; --start)
                         sift_rows(rows, start - 1, row_count - 1, &order);
                 }
             } else if (compare_rows(&order, &row, &rows[0]) < 0) {
+                if (!own_path(&row, err)) {
+                    free_row(&row);
+                    goto done;
+                }
                 free_row(&rows[0]);
                 rows[0] = row;
                 sift_rows(rows, 0, row_count - 1, &order);
