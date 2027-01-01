@@ -2,7 +2,7 @@
 name: pathlilt
 description: Windows 文件查询、计数、分组、大小与排名（Everything）。
 metadata:
-  version: "0.9.0-dev"
+  version: "0.9.0"
 ---
 # pathlilt
 只读 Windows x64 的 Everything 1.5 当前索引。见[速查](references/queries.md)。
