@@ -564,4 +564,8 @@ pwsh -NoProfile -File native/build.ps1 -Fetch -Zig <zig.exe>
 pwsh -NoProfile -File native/package-skill.ps1 -Destination .\outputs\pathlilt
 ~~~
 
-脚本将可执行文件放入 `<目标>\bin\pathlilt.exe`，上例即 `.\outputs\pathlilt\bin\pathlilt.exe`，并复制 Skill 说明、协议参考与许可材料；若存在可选的 `pathlilt/references/request.schema.json`，也会复制到 `<目标>\references\request.schema.json`。`-Destination` 指向的目标已存在时，脚本拒绝执行，不会覆盖。PathLilt 自有代码采用 [MIT 许可证](../LICENSE)，第三方声明见 [THIRD-PARTY.md](THIRD-PARTY.md)，打包结果保留 `licenses/Everything3.txt` 与 `licenses/yyjson.txt`。
+打包目录包含 `bin/pathlilt.exe`、`SKILL.md`、查询速查和许可材料。`pathlilt/references/queries.md` 必须存在。脚本也会复制源目录中已有的 `request.schema.json`。
+
+`-Destination` 必须指向新目录。脚本在临时目录中核对 `pathlilt.exe --version` 和 `SKILL.md` 的版本，验证通过后才创建目标目录。若版本不符，请先重新构建。
+
+PathLilt 自有代码采用 [MIT 许可证](../LICENSE)，第三方声明见 [THIRD-PARTY.md](THIRD-PARTY.md)，打包结果保留 `licenses/Everything3.txt` 与 `licenses/yyjson.txt`。
