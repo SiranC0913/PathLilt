@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 typedef struct {
     uint64_t files;
@@ -208,6 +209,36 @@ static void sort_rows(AggRow *rows, size_t count, const RowOrder *order)
     }
 }
 
+static void release_extension(AggRow *row)
+{
+    if (!row->extension_borrowed)
+        free(row->extension);
+    row->extension = NULL;
+    row->extension_borrowed = false;
+}
+
+/* Give a borrowed extension its own storage before it outlives the scratch. */
+static bool own_extension(AggRow *row, Error *err)
+{
+    size_t length;
+    wchar_t *copy;
+
+    if (!row->extension_borrowed)
+        return true;
+    length = row->extension != NULL ? wcslen(row->extension) : 0;
+    if (length > SIZE_MAX / sizeof(*copy) - 1)
+        return overflow(err, "aggregate key allocation overflow");
+    copy = (wchar_t *)malloc((length + 1) * sizeof(*copy));
+    if (copy == NULL)
+        return out_of_memory(err);
+    if (length != 0)
+        memcpy(copy, row->extension, length * sizeof(*copy));
+    copy[length] = L'\0';
+    row->extension = copy;
+    row->extension_borrowed = false;
+    return true;
+}
+
 static bool retain_candidate(Group *group, AggRow *row,
                              const RowOrder *order, uint32_t top, Error *err)
 {
@@ -217,8 +248,7 @@ static bool retain_candidate(Group *group, AggRow *row,
     }
     free(row->directory);
     row->directory = NULL;
-    free(row->extension);
-    row->extension = NULL;
+    release_extension(row);
     row->bucket = NULL;
     if (group->top_count < (size_t)top) {
         if (group->top_count == group->top_capacity) {
@@ -746,6 +776,7 @@ bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *result
 
     for (index = 0; index < scanned_size; ++index) {
         AggRow row = {0};
+        wchar_t extension_scratch[AGGREGATE_EXTENSION_SCRATCH];
 
         if (Everything3_IsFolderResult(results, index)) {
             if (name_year_filter)
@@ -756,7 +787,8 @@ bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *result
             }
             continue;
         }
-        if (!load_row(&row, results, index, req, err)) {
+        if (!load_row_scratch(&row, results, index, req, extension_scratch,
+                              AGGREGATE_EXTENSION_SCRATCH, err)) {
             free_row(&row);
             if (err != NULL) {
                 if (err->code == NULL)
@@ -826,8 +858,13 @@ bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *result
                 free_row(&row);
                 goto done;
             }
+            if (!own_extension(&row, err)) {
+                free_row(&row);
+                goto done;
+            }
             size_t bucket = (size_t)(hash & (uint64_t)(bucket_count - 1));
 
+            /* Publish only after the key owns its text and sums succeeded. */
             capture_group_key(group, &row);
             group->hash = hash;
             group->next = buckets[bucket];
