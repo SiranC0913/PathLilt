@@ -235,7 +235,9 @@ static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T ind
             return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
         }
         capacity = needed + 1;
-        if (name_only && buffer == NULL && capacity <= scratch_capacity) {
+        /* Borrow the caller's scratch for any property while it fits and
+           no heap buffer has been allocated yet. */
+        if (scratch != NULL && buffer == NULL && capacity <= scratch_capacity) {
             target = scratch;
         } else {
             grown = (wchar_t *)realloc(buffer, (size_t)capacity * sizeof(*buffer));
@@ -479,13 +481,12 @@ static const char *size_bucket(uint64_t size)
 bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
               SIZE_T index, const Request *req, Error *err)
 {
-    return load_row_scratch(row, results, index, req, NULL, 0, err);
+    return load_row_scratch(row, results, index, req, NULL, err);
 }
 
 bool load_row_scratch(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
                       SIZE_T index, const Request *req,
-                      wchar_t *extension_scratch,
-                      size_t extension_scratch_count, Error *err)
+                      AggScratch *scratch, Error *err)
 {
     AggRow loaded;
     wchar_t name_buffer[128];
@@ -510,13 +511,26 @@ bool load_row_scratch(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
     need_modified = req->top != 0 || (req->group_by & GROUP_YEAR) != 0;
     if (text_property != EVERYTHING3_INVALID_PROPERTY_ID) {
         bool name_only = text_property == EVERYTHING3_PROPERTY_ID_NAME;
-        if (!fetch_result_path(results, index, name_only, name_buffer,
-                               sizeof(name_buffer) / sizeof(name_buffer[0]),
-                               &text, &path_length, err))
+        wchar_t *path_scratch = NULL;
+        SIZE_T path_scratch_capacity = 0;
+
+        /* NAME keeps its local buffer; FULL_PATH borrows scratch->path. */
+        if (name_only) {
+            path_scratch = name_buffer;
+            path_scratch_capacity = sizeof(name_buffer) / sizeof(name_buffer[0]);
+        } else if (scratch != NULL) {
+            path_scratch = scratch->path;
+            path_scratch_capacity = AGGREGATE_PATH_SCRATCH;
+        }
+        if (!fetch_result_path(results, index, name_only, path_scratch,
+                               path_scratch_capacity, &text, &path_length, err))
             goto failed;
-        /* Only owned storage may outlive this call. */
-        if (text != name_buffer)
+        /* Only owned storage or a borrowed FULL_PATH outlives this call. */
+        if (text != name_buffer) {
             loaded.path = text;
+            if (text == path_scratch)
+                loaded.borrowed_path_length = (uint32_t)path_length;
+        }
     }
     if (need_modified) {
         if (!read_modified(results, index, &loaded.modified, err))
@@ -531,8 +545,9 @@ bool load_row_scratch(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
         NameParts parts = locate_name_parts(text, path_length,
                                             text_property == EVERYTHING3_PROPERTY_ID_NAME);
         if (need_extension &&
-            !derive_extension(text, path_length, parts, extension_scratch,
-                              extension_scratch_count,
+            !derive_extension(text, path_length, parts,
+                              scratch != NULL ? scratch->extension : NULL,
+                              AGGREGATE_EXTENSION_SCRATCH,
                               &loaded.extension_borrowed,
                               &loaded.extension, err))
             goto failed;
@@ -555,12 +570,29 @@ void free_row(AggRow *row)
 {
     if (row == NULL)
         return;
-    free(row->path);
+    /* Borrowed path and extension live in the caller's scratch, not here. */
+    if (row->borrowed_path_length == 0)
+        free(row->path);
     free(row->directory);
-    /* Borrowed extension lives in the caller's scratch, not on the heap. */
     if (!row->extension_borrowed)
         free(row->extension);
     memset(row, 0, sizeof(*row));
+}
+
+bool own_path(AggRow *row, Error *err)
+{
+    wchar_t *copy;
+
+    if (row == NULL || row->path == NULL)
+        return row_fail(err, "INVALID_ARGUMENT", "invalid aggregate row request");
+    if (row->borrowed_path_length == 0)
+        return true;
+    copy = wide_slice_copy(row->path, row->borrowed_path_length);
+    if (copy == NULL)
+        return row_out_of_memory(err);
+    row->path = copy;
+    row->borrowed_path_length = 0;
+    return true;
 }
 
 static yyjson_mut_val *wide_string_value(yyjson_mut_doc *doc,

@@ -16,14 +16,16 @@ static inline DWORD aggregate_text_property(const Request *req)
     return EVERYTHING3_INVALID_PROPERTY_ID;
 }
 
-/* Scratch capacity used by aggregate_results: one wchar_t[32] per row.
-   load_row_scratch may borrow extension_scratch for the empty extension or
-   an ASCII extension of 1..capacity-1 chars and then sets
-   row->extension_borrowed. Borrowed text lives only in the caller's scratch:
-   free_row skips it, and a row that outlives the scratch must first be
-   materialised by the caller. Every other extension stays heap-owned with
-   the unchanged validation, case mapping and allocation behaviour. */
+/* Reused across rows. Retained paths and group keys must own their text
+   before the next load. ASCII extensions need one terminator slot. The
+   FULL_PATH fetch needs two spare units (terminator and SDK copy margin). */
 #define AGGREGATE_EXTENSION_SCRATCH 32
+#define AGGREGATE_PATH_SCRATCH 512
+
+typedef struct {
+    wchar_t path[AGGREGATE_PATH_SCRATCH];
+    wchar_t extension[AGGREGATE_EXTENSION_SCRATCH];
+} AggScratch;
 
 typedef struct {
     wchar_t *path, *directory, *extension;
@@ -31,6 +33,8 @@ typedef struct {
     unsigned year;
     unsigned name_year;
     const char *bucket;
+    /* Non-zero marks a borrowed FULL_PATH of this UTF-16 length (no NUL). */
+    uint32_t borrowed_path_length;
     bool extension_borrowed;
 } AggRow;
 
@@ -40,9 +44,10 @@ bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
               const Request *req, Error *err);
 bool load_row_scratch(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
                       SIZE_T index, const Request *req,
-                      wchar_t *extension_scratch,
-                      size_t extension_scratch_count, Error *err);
+                      AggScratch *scratch, Error *err);
 void free_row(AggRow *row);
+/* Copy a borrowed path into row-owned storage; the row is untouched on OOM. */
+bool own_path(AggRow *row, Error *err);
 yyjson_mut_val *row_key(yyjson_mut_doc *doc, const AggRow *row, uint32_t by);
 yyjson_mut_val *row_path(yyjson_mut_doc *doc, const AggRow *row);
 yyjson_mut_val *row_item(yyjson_mut_doc *doc, const AggRow *row);
