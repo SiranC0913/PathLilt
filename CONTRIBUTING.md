@@ -14,7 +14,8 @@
 
 ## 修改约定
 
-- 保持现有必填 `query` 不变。未启用年份筛选时，不改变 CLI、Worker、旧查询、完整聚合、精简 intent、排序、完整性、错误码、退出码或输出上限语义。
+- 旧入口保留必填的 `query`。稳定的 `--worker --contract` 独立使用 `result` 和 `where`，保持既有请求的输出结构、错误码、分页和预算语义。未启用年份筛选时，不改变 CLI、Worker、旧查询、完整聚合、精简 intent、排序、完整性、错误码、退出码或输出上限语义。
+- `fields` 只用于列表。应验证未选择字段时的原始路径响应、选择顺序、重复列、未知值、UTC 时间和 `max_bytes` 恰好足够及少一个字节时的行为。修改 PowerShell 脚本时，同时检查 JSON 文本、对象管道和目录范围。
 - `--normalize` 仅作为 `--worker` 的启动选项。归一化只忽略显式 `intent` 为 `count`、`summary`、`groups`、`sizes` 或 `top` 且顶层 `include_meta` 为 JSON 布尔值 `false` 的成员；不得扩大到其他值类型、`include_meta:true`、无显式 intent 的聚合请求、其他未允许字段或缺失的必填参数，也不得改变其他 intent 的既有规则。
 - 默认 `--worker` 保持严格拒绝。`pathlilt/references/request.schema.json` 不因 `--normalize` 变化，仍按原始请求校验并拒绝上述五个 intent 的 `include_meta`；按 Schema 预检时继续省略该字段。
 - `--guided` 仅作为 `--worker` 的启动选项，可与 `--instance`、`--normalize` 同用。引导 Worker 中，`top` 禁止 `group_by`，`top_each` 必须提供 `group_by` 并沿用 `top` 的其他规则；与 `--normalize` 同用时，`top_each` 的布尔 `include_meta:false` 按 `top` 处理。默认 Worker、普通 CLI 和既有 Schema 不识别 `top_each`。
@@ -36,7 +37,7 @@
 pwsh -File ./smoke-test.ps1
 ```
 
-默认烟测检查 `PathLilt 0.9.0` 版本输出、CLI 与 Worker 的离线行为，以及使用无效实例验证的严格/归一化差异和 `--guided` 参数边界。`-Live` 会在本机临时目录创建并清理合成文件与年份样本，再查询本机 Everything 当前索引，并核对 `--worker --normalize`、整体 `top`、`top_each` 与数组 `summary` 的等价基线结果。确认可以访问该索引时运行：
+默认烟测检查 `PathLilt 0.10.0-dev` 版本输出、连接诊断参数、列表字段、结果契约、CLI 与 Worker 的离线行为，以及使用无效实例验证的严格/归一化差异和 `--guided` 参数边界。`-Live` 会在本机临时目录创建并清理合成文件与年份样本，再查询本机 Everything 当前索引，并核对 `--worker --normalize`、整体 `top`、`top_each` 与数组 `summary` 的等价基线结果。确认可以访问该索引时运行：
 
 ```powershell
 pwsh -File ./smoke-test.ps1 -Live

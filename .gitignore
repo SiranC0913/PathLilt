@@ -20,3 +20,6 @@ zig-out/
 *.temp
 *.log
 *.trx
+__pycache__/
+*.py[cod]
+.pytest_cache/

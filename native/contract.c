@@ -139,14 +139,14 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
     yyjson_val *offset_val = NULL, *name_year_val = NULL;
     yyjson_val *missing_val = NULL, *year_in_val = NULL;
     yyjson_val *year_not_in_val = NULL, *max_bytes_val = NULL;
-    yyjson_val *scan_limit_val = NULL;
+    yyjson_val *scan_limit_val = NULL, *fields_val = NULL;
     Field fields[] = {
         {"result", &result_val, NULL}, {"where", &where_val, NULL}, {"by", &by_val, "group_by"},
         {"n", &n_val, "top"}, {"order", &order_val, "rank"}, {"limit", &limit_val, "limit"},
         {"offset", &offset_val, "offset"}, {"name_year", &name_year_val, "name_year"},
         {"name_year_missing", &missing_val, "name_year_missing"}, {"name_year_in", &year_in_val, "name_year_in"},
         {"name_year_not_in", &year_not_in_val, "name_year_not_in"}, {"max_bytes", &max_bytes_val, "max_bytes"},
-        {"scan_limit", &scan_limit_val, "scan_limit"}
+        {"scan_limit", &scan_limit_val, "scan_limit"}, {"fields", &fields_val, "fields"}
     };
     const size_t field_count = sizeof(fields) / sizeof(fields[0]);
     const char *query_ptr = NULL;
@@ -267,11 +267,15 @@ bool parse_contract(yyjson_val *obj, Request *req, Error *err)
             return fail(err, "order is only allowed for top");
     }
     if (result != RESULT_PATHS && result != RESULT_PAGE && result != RESULT_ALL) {
+        if (fields_val != NULL)
+            return fail(err, "fields is only allowed for paths, page, or all");
         if (limit_val != NULL)
             return fail(err, "limit is only allowed for paths, page, or all");
         if (offset_val != NULL)
             return fail(err, "offset is only allowed for paths or page");
     } else {
+        if (fields_val != NULL && !yyjson_is_str(fields_val))
+            return fail(err, "fields must be a comma-separated string");
         if (result == RESULT_ALL && limit_val == NULL)
             return fail(err, "limit is required for all");
         if (result == RESULT_ALL && offset_val != NULL)

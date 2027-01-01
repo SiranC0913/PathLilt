@@ -7,7 +7,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#define VERSION_TEXT "PathLilt 0.9.0"
+#define VERSION_TEXT "PathLilt 0.10.0-dev"
 #define LINE_MAX_BYTES 65536
 
 static const char help_text[] =
@@ -15,12 +15,13 @@ static const char help_text[] =
     "Usage:\n"
     "  pathlilt.exe [--instance NAME] --query TEXT [--sort name|path|size|extension|modified|created]\n"
     "      [--descending] [--limit 1..50000] [--offset 0..2147483647] [--include-meta] [--count-only]\n"
+    "      [--fields LIST]\n"
     "      [--name-year 1900..2099 | --name-year-missing | --name-year-in LIST |\n"
     "       --name-year-not-in LIST] [--scan-limit 1..250000]\n"
     "  pathlilt.exe [--instance NAME] --query TEXT --intent INTENT [intent options]\n"
     "      count\n"
-    "      paths          [--limit N] [--offset N] [--include-meta]\n"
-    "      latest|largest [--limit N] [--offset N] [--include-meta]\n"
+    "      paths          [--limit N] [--offset N] [--include-meta] [--fields LIST]\n"
+    "      latest|largest [--limit N] [--offset N] [--include-meta] [--fields LIST]\n"
     "      summary        [--scan-limit N]\n"
     "      groups|sizes   --group-by DIMENSIONS [--group-limit N] [--scan-limit N]\n"
     "      top            --top N [--rank R] [--group-by DIMENSIONS] [--group-limit N] [--scan-limit N]\n"
@@ -31,7 +32,10 @@ static const char help_text[] =
     "      rank requires top; group-limit requires group-by.\n"
     "      DIMENSIONS: extension,directory,year,size_bucket,name_year (comma-separated, lowercase)\n"
     "  pathlilt.exe [--instance NAME] --worker [--normalize] [--guided]\n"
-    "  pathlilt.exe [--instance NAME] --worker --contract  (experimental result requests)\n"
+    "  pathlilt.exe [--instance NAME] --worker --contract  (result requests)\n"
+    "  pathlilt.exe [--instance NAME] --doctor\n"
+    "  --fields LIST          distinct comma-separated keys, in output order:\n"
+    "                         full_path,name,dir,extension,is_dir,size_bytes,date_modified,date_created\n"
     "  pathlilt.exe --help | --version\n"
     "  --name-year N          match files by year N (1900..2099) in the file name body\n"
     "  --name-year-missing    match files with no year (1900..2099) in the file name body\n"
@@ -311,7 +315,32 @@ enum { C_INSTANCE = 1, C_QUERY = 2, C_SORT = 4, C_DESC = 8, C_LIMIT = 16,
        C_SCAN_LIMIT = 16384, C_INTENT = 32768, C_MAX_BYTES = 65536,
        C_NAME_YEAR = 131072, C_NAME_YEAR_MISSING = 262144,
        C_NAME_YEAR_IN = 524288, C_NAME_YEAR_NOT_IN = 1048576,
-       C_NORMALIZE = 2097152, C_GUIDED = 4194304, C_CONTRACT = 8388608 };
+       C_NORMALIZE = 2097152, C_GUIDED = 4194304, C_CONTRACT = 8388608,
+       C_FIELDS = 16777216, C_DOCTOR = 33554432 };
+
+/* Exercise the usual IPC, viewport and retry path without requesting any
+   result properties. Never print the count, instance name or local paths. */
+static int doctor(HANDLE out, const wchar_t *instance) {
+    Request req = { .query = L"*", .limit = 50, .count_only = true };
+    Error err;
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    int status;
+    if (!doc) {
+        set_error(&err, "OUT_OF_MEMORY", "memory allocation failed", 7);
+        return report_error(out, &err);
+    }
+    if (run_query(&req, instance, doc, &err)) {
+        const char *line = instance
+            ? "{\"ok\":true,\"instance\":\"named\",\"search\":true}\n"
+            : "{\"ok\":true,\"instance\":\"default\",\"search\":true}\n";
+        status = write_all(out, line, strlen(line)) ? 0 : 7;
+    } else {
+        status = report_error(out, &err);
+    }
+    yyjson_mut_doc_free(doc);
+    close_client();
+    return status;
+}
 
 int wmain(int argc, wchar_t **argv) {
     _setmode(_fileno(stdin), _O_BINARY);
@@ -322,7 +351,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc == 2 && !wcscmp(argv[1], L"--version"))
         return write_all(out, VERSION_TEXT "\n", sizeof(VERSION_TEXT "\n") - 1) ? 0 : 7;
     const wchar_t *instance = NULL, *query = NULL, *sort_value = NULL, *intent_value = NULL;
-    const wchar_t *group_by_value = NULL, *rank_value = NULL;
+    const wchar_t *group_by_value = NULL, *rank_value = NULL, *fields = NULL;
     const wchar_t *name_year_in = NULL, *name_year_not_in = NULL;
     uint64_t limit = 0, offset = 0, top = 0, group_limit = 0, scan_limit = 0,
              name_year = 0, max_bytes = 0;
@@ -332,6 +361,8 @@ int wmain(int argc, wchar_t **argv) {
         unsigned bit;
         if (!wcscmp(a, L"--instance")) bit = C_INSTANCE;
         else if (!wcscmp(a, L"--query")) bit = C_QUERY;
+        else if (!wcscmp(a, L"--fields")) bit = C_FIELDS;
+        else if (!wcscmp(a, L"--doctor")) bit = C_DOCTOR;
         else if (!wcscmp(a, L"--sort")) bit = C_SORT;
         else if (!wcscmp(a, L"--descending")) bit = C_DESC;
         else if (!wcscmp(a, L"--limit")) bit = C_LIMIT;
@@ -361,12 +392,13 @@ int wmain(int argc, wchar_t **argv) {
             bit == C_OFFSET || bit == C_GROUP_BY || bit == C_RANK || bit == C_TOP ||
             bit == C_GROUP_LIMIT || bit == C_SCAN_LIMIT || bit == C_NAME_YEAR ||
             bit == C_NAME_YEAR_IN || bit == C_NAME_YEAR_NOT_IN ||
-            bit == C_INTENT || bit == C_MAX_BYTES) {
+            bit == C_FIELDS || bit == C_INTENT || bit == C_MAX_BYTES) {
             if (++i >= argc) return bad_cli(out, "missing option value");
             if (bit == C_INSTANCE) {
                 instance = argv[i];
                 if (!valid_instance(instance)) return bad_cli(out, "invalid instance name");
             } else if (bit == C_QUERY) query = argv[i];
+            else if (bit == C_FIELDS) fields = argv[i];
             else if (bit == C_SORT) sort_value = argv[i];
             else if (bit == C_LIMIT) { if (!parse_u64(argv[i], &limit)) return bad_cli(out, "invalid limit"); }
             else if (bit == C_OFFSET) { if (!parse_u64(argv[i], &offset)) return bad_cli(out, "invalid offset"); }
@@ -381,6 +413,11 @@ int wmain(int argc, wchar_t **argv) {
             else if (bit == C_INTENT) intent_value = argv[i];
             else if (!parse_u64(argv[i], &max_bytes)) return bad_cli(out, "invalid max bytes");
         }
+    }
+    if (seen & C_DOCTOR) {
+        if (seen & ~(C_DOCTOR | C_INSTANCE))
+            return bad_cli(out, "--doctor only accepts --instance");
+        return doctor(out, instance);
     }
     if ((seen & C_NORMALIZE) && !(seen & C_WORKER))
         return bad_cli(out, "--normalize requires --worker");
@@ -397,7 +434,7 @@ int wmain(int argc, wchar_t **argv) {
         close_client(); return status;
     }
     if (!(seen & C_QUERY)) return bad_cli(out, "--query is required");
-    if (!valid_wide(query) || ((seen & C_SORT) && !valid_wide(sort_value)) ||
+    if (!valid_wide(query) || ((seen & C_FIELDS) && !valid_wide(fields)) || ((seen & C_SORT) && !valid_wide(sort_value)) ||
         ((seen & C_INTENT) && !valid_wide(intent_value)) ||
         ((seen & C_GROUP_BY) && !valid_wide(group_by_value)) ||
         ((seen & C_RANK) && !valid_wide(rank_value)))
@@ -413,6 +450,7 @@ int wmain(int argc, wchar_t **argv) {
     bool built = add_wide_string(mut, obj, "query", query);
     int list_status = 1;
     if (built && (seen & C_INTENT)) built = add_wide_string(mut, obj, "intent", intent_value);
+    if (built && (seen & C_FIELDS)) built = add_wide_string(mut, obj, "fields", fields);
     if (built && (seen & C_SORT)) built = add_wide_string(mut, obj, "sort", sort_value);
     if (built && (seen & C_DESC)) built = yyjson_mut_obj_add_bool(mut, obj, "descending", true);
     if (built && (seen & C_LIMIT)) built = yyjson_mut_obj_add_uint(mut, obj, "limit", limit);

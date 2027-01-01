@@ -296,12 +296,22 @@ static bool path_array_over_budget(yyjson_mut_val *items, uint64_t raw_bytes,
     return false;
 }
 
+static bool request_columns(EVERYTHING3_SEARCH_STATE *state, uint32_t mask) {
+    return (!(mask & (1u << COL_SIZE)) ||
+            Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_SIZE)) &&
+           (!(mask & (1u << COL_MODIFIED)) ||
+            Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_DATE_MODIFIED)) &&
+           (!(mask & (1u << COL_CREATED)) ||
+            Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_DATE_CREATED));
+}
+
 bool run_query(const Request *req, const wchar_t *instance,
                yyjson_mut_doc *doc, Error *err) {
     EVERYTHING3_SEARCH_STATE *state = NULL;
     EVERYTHING3_RESULT_LIST *results = NULL;
     yyjson_mut_val *items = NULL, *root = NULL;
     PathBuffers buf = {0};
+    uint64_t projected_bytes = 0;
     SIZE_T total, viewport, take, wanted_offset, index;
     bool retried = false, need_path, need_modified, name_year_filter, name_only;
 
@@ -358,7 +368,8 @@ bool run_query(const Request *req, const wchar_t *instance,
             (need_path && !name_only &&
              !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_FULL_PATH)) ||
             (name_only &&
-             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_NAME))) {
+             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_NAME)) ||
+            (req->column_count && !request_columns(state, req->column_mask))) {
             api_fail(err, Everything3_GetLastError());
             goto done;
         }
@@ -462,9 +473,11 @@ bool run_query(const Request *req, const wchar_t *instance,
             }
             if (!req->count_only &&
                 matched >= window_start && matched < window_end) {
-                if (!append_utf8_path(doc, items, &buf, path_length, req->max_bytes,
-                                      err))
-                    goto done;
+                if (req->column_count) {
+                    if (!append_projection(req, results, index, buf.wide, path_length,
+                                           doc, items, &projected_bytes, err)) goto done;
+                } else if (!append_utf8_path(doc, items, &buf, path_length,
+                                             req->max_bytes, err)) goto done;
             }
             ++matched;
         }
@@ -489,9 +502,15 @@ bool run_query(const Request *req, const wchar_t *instance,
             fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
             goto done;
         }
-        for (index = 0; index < viewport; ++index)
-            if (!append_path(doc, items, results, index, &buf, req->max_bytes, err))
+        for (index = 0; index < viewport; ++index) {
+            if (req->column_count) {
+                size_t length;
+                if (!read_result_path(results, index, &buf, &length, false, err) ||
+                    !append_projection(req, results, index, buf.wide, length,
+                                       doc, items, &projected_bytes, err)) goto done;
+            } else if (!append_path(doc, items, results, index, &buf, req->max_bytes, err))
                 goto done;
+        }
         root = path_result(req, doc, items, (uint64_t)total, err);
     }
 
@@ -508,7 +527,8 @@ done:
     }
     if (!root) return false;
     if (buf.over_budget ||
-        path_array_over_budget(items, buf.path_bytes, req->max_bytes))
+        (req->column_count ? req->max_bytes && projected_bytes >= req->max_bytes
+                           : path_array_over_budget(items, buf.path_bytes, req->max_bytes)))
         return fail(err, "OUTPUT_LIMIT", "output exceeds max bytes limit", 3);
     yyjson_mut_doc_set_root(doc, root);
     return true;

@@ -2,12 +2,14 @@
 [CmdletBinding()]
 param(
     [string]$Exe,
-    [switch]$Live
+    [switch]$Live,
+    [string]$Instance
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Utf8 = [System.Text.UTF8Encoding]::new($false)
+$script:LiveInstanceArgs = @()
 
 if ([string]::IsNullOrWhiteSpace($Exe)) {
     $candidates = @(
@@ -58,7 +60,7 @@ function Invoke-Native {
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = $script:Utf8
     $info.StandardErrorEncoding = $script:Utf8
-    foreach ($argument in $Arguments) {
+    foreach ($argument in ($script:LiveInstanceArgs + $Arguments)) {
         [void]$info.ArgumentList.Add($argument)
     }
 
@@ -69,7 +71,7 @@ function Invoke-Native {
         try { $process.Kill() } catch {}
         [void]$process.WaitForExit(2000)
         $process.Dispose()
-        throw "Command timed out: $($Arguments -join ' ')"
+        throw 'Native command timed out.'
     }
     $exitCode = $process.ExitCode
     $stdout = $stdoutTask.GetAwaiter().GetResult()
@@ -90,7 +92,7 @@ function Start-Worker {
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = $script:Utf8
     $info.StandardErrorEncoding = $script:Utf8
-    foreach ($argument in $Arguments) {
+    foreach ($argument in ($script:LiveInstanceArgs + $Arguments)) {
         [void]$info.ArgumentList.Add($argument)
     }
 
@@ -173,7 +175,7 @@ function Read-Json {
     try {
         return ($Text | ConvertFrom-Json -ErrorAction Stop)
     } catch {
-        throw "${Context}: invalid JSON ($Text): $($_.Exception.Message)"
+        throw "${Context}: invalid JSON."
     }
 }
 
@@ -266,20 +268,41 @@ function Remove-SmokeSample {
     $issues.ToArray()
 }
 
+$expectedVersion = 'PathLilt 0.10.0-dev'
+$allFields = 'full_path,name,dir,extension,is_dir,size_bytes,date_modified,date_created'
 $versionRun = Invoke-Native -Arguments @('--version')
 Assert-True ($versionRun.ExitCode -eq 0) "Version check exited with $($versionRun.ExitCode): $($versionRun.Stdout)"
 Assert-True ($versionRun.Stderr.Length -eq 0) "Version check wrote stderr: $($versionRun.Stderr)"
-Assert-True ($versionRun.Stdout.Trim() -ceq 'PathLilt 0.9.0') "Unexpected version: $($versionRun.Stdout.Trim())"
+Assert-True ($versionRun.Stdout.Trim() -ceq $expectedVersion) "Unexpected version: $($versionRun.Stdout.Trim())"
 
 $helpRun = Invoke-Native -Arguments @('--help')
 Assert-True ($helpRun.ExitCode -eq 0) "Help check exited with $($helpRun.ExitCode)."
 Assert-True ($helpRun.Stderr.Length -eq 0) "Help check wrote stderr: $($helpRun.Stderr)"
-foreach ($token in @('PathLilt 0.9.0', 'Usage:', '--query', '--worker', '--contract', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
+foreach ($token in @($expectedVersion, 'Usage:', '[--instance NAME] --doctor', '--fields LIST', $allFields, '--query', '--worker', '--contract', '--normalize', '--guided', '--intent', '--name-year', '--name-year-missing', '--name-year-in', '--name-year-not-in', '--scan-limit', '--version', '--help')) {
     Assert-True ($helpRun.Stdout.Contains($token)) "Help output is missing: $token"
 }
 
 $tooManyYears = ((1900..2099) + @('1900', 'missing')) -join ','
+$missingInstance = 'pathliltmissing' + [guid]::NewGuid().ToString('N')
+$doctorArgs = @('--instance', $missingInstance, '--doctor')
+$fieldsArgs = @('--instance', $missingInstance, '--query', 'offline-smoke-missing', '--fields')
 $invalidCli = @(
+    [pscustomobject]@{ Name = 'duplicate doctor'; Args = $doctorArgs + '--doctor' }
+    [pscustomobject]@{ Name = 'doctor with query'; Args = $doctorArgs + @('--query', 'x') }
+    [pscustomobject]@{ Name = 'doctor with worker'; Args = $doctorArgs + '--worker' }
+    [pscustomobject]@{ Name = 'doctor with fields'; Args = $doctorArgs + @('--fields', 'name') }
+    [pscustomobject]@{ Name = 'doctor with output budget'; Args = $doctorArgs + @('--max-bytes', '128') }
+    [pscustomobject]@{ Name = 'doctor invalid instance'; Args = @('--doctor', '--instance', 'bad/name') }
+    foreach ($spec in @('', 'unknown', 'Name', 'name,name', 'name,', ',name', 'name,,dir', 'name, dir', 'name，dir')) {
+        [pscustomobject]@{ Name = "invalid fields '$spec'"; Args = $fieldsArgs + $spec }
+    }
+    [pscustomobject]@{ Name = 'missing fields value'; Args = $fieldsArgs }
+    [pscustomobject]@{ Name = 'duplicate fields option'; Args = $fieldsArgs + @('name', '--fields', 'dir') }
+    [pscustomobject]@{ Name = 'fields with count-only'; Args = $fieldsArgs + @('name', '--count-only') }
+    [pscustomobject]@{ Name = 'fields with aggregate'; Args = $fieldsArgs + @('name', '--aggregate') }
+    [pscustomobject]@{ Name = 'fields with count intent'; Args = $fieldsArgs + @('name', '--intent', 'count') }
+    [pscustomobject]@{ Name = 'fields with summary intent'; Args = $fieldsArgs + @('name', '--intent', 'summary') }
+    [pscustomobject]@{ Name = 'fields on worker command line'; Args = @('--worker', '--fields', 'name') }
     [pscustomobject]@{ Name = 'no arguments'; Args = [string[]]@() }
     [pscustomobject]@{ Name = 'unknown option'; Args = [string[]]@('--unknown') }
     [pscustomobject]@{ Name = 'blank query'; Args = [string[]]@('--query', '   ') }
@@ -325,8 +348,10 @@ foreach ($case in $invalidCli) {
     Assert-ApiError -Text $run.Stdout -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "CLI $($case.Name)"
 }
 
-$missingInstance = 'pathliltmissing' + [guid]::NewGuid().ToString('N')
 $validOfflineCli = @(
+    [pscustomobject]@{ Name = 'doctor missing instance'; Args = $doctorArgs }
+    [pscustomobject]@{ Name = 'legacy fields'; Args = $fieldsArgs + $allFields }
+    [pscustomobject]@{ Name = 'latest fields'; Args = $fieldsArgs + @('size_bytes,name', '--intent', 'latest') }
     [pscustomobject]@{ Name = 'legacy query'; Args = [string[]]@('--instance', $missingInstance, '--query', 'offline-smoke-missing') }
     [pscustomobject]@{ Name = 'year query'; Args = [string[]]@('--instance', $missingInstance, '--query', 'offline-smoke-missing', '--name-year', '2024', '--scan-limit', '1000') }
     [pscustomobject]@{ Name = 'missing year query'; Args = [string[]]@('--instance', $missingInstance, '--query', 'offline-smoke-missing', '--name-year-missing', '--scan-limit', '1000') }
@@ -359,6 +384,16 @@ try {
 
     $tooManyWorkerLine = '{"query":"x","name_year_in":[' + $tooManyYears + ']}'
     $invalidWorkerRequests = @(
+        [pscustomobject]@{ Name = 'fields array'; Line = '{"query":"x","fields":["name"]}' }
+        [pscustomobject]@{ Name = 'duplicate fields key'; Line = '{"query":"x","fields":"dir","fields":"name"}' }
+        [pscustomobject]@{ Name = 'duplicate column'; Line = '{"query":"x","fields":"name,dir,name"}' }
+        [pscustomobject]@{ Name = 'fields with count_only'; Line = '{"query":"x","count_only":true,"fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with aggregate'; Line = '{"query":"x","aggregate":true,"fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with count'; Line = '{"query":"x","intent":"count","fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with summary'; Line = '{"query":"x","intent":"summary","fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with groups'; Line = '{"query":"x","intent":"groups","group_by":"extension","fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with sizes'; Line = '{"query":"x","intent":"sizes","group_by":"extension","fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with top'; Line = '{"query":"x","intent":"top","top":1,"fields":"name"}' }
         [pscustomobject]@{ Name = 'missing query with year'; Line = '{"name_year":2024,"intent":"count"}' }
         [pscustomobject]@{ Name = 'year below range'; Line = '{"query":"x","name_year":1899}' }
         [pscustomobject]@{ Name = 'year above range'; Line = '{"query":"x","name_year":2100}' }
@@ -390,6 +425,13 @@ try {
     foreach ($case in $invalidWorkerRequests) {
         $response = Send-WorkerLine -Worker $offlineWorker -Line $case.Line
         Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "worker $($case.Name)"
+    }
+
+    foreach ($intent in @('legacy', 'paths', 'latest', 'largest')) {
+        $request = @{ query = 'offline-smoke-missing'; fields = 'size_bytes,name'; include_meta = $true }
+        if ($intent -ne 'legacy') { $request.intent = $intent }
+        $response = Send-WorkerLine -Worker $offlineWorker -Line (ConvertTo-Json -InputObject $request -Compress)
+        Assert-ApiError -Text $response -ExpectedCode 'EVERYTHING_NOT_RUNNING' -ExpectedExit 8 -Context "worker $intent fields"
     }
 
     $response = Send-WorkerLine -Worker $offlineWorker -Line '{"query":"offline-smoke-missing","intent":"count","name_year":2024}'
@@ -474,6 +516,7 @@ try {
     }
 
     $guidedInvalidRequests = @(
+        [pscustomobject]@{ Name = 'top_each forbids fields'; Line = '{"query":"x","intent":"top_each","top":1,"group_by":"extension","fields":"name"}' }
         [pscustomobject]@{ Name = 'top forbids group_by'; Line = '{"query":"x","intent":"top","top":1,"group_by":"extension"}' }
         [pscustomobject]@{ Name = 'top forbids grouped group_limit'; Line = '{"query":"x","intent":"top","top":1,"group_by":"extension","group_limit":1}' }
         [pscustomobject]@{ Name = 'top forbids limit'; Line = '{"query":"x","intent":"top","top":1,"limit":1}' }
@@ -554,6 +597,14 @@ try {
     $tooManyContractYears = ((1..202 | ForEach-Object { 'null' }) -join ',')
     $tooManyContractYearsLine = '{"result":"count","where":"x","name_year_in":[' + $tooManyContractYears + ']}'
     $invalidContractRequests = @(
+        [pscustomobject]@{ Name = 'fields null'; Line = '{"result":"paths","where":"x","fields":null}' }
+        [pscustomobject]@{ Name = 'fields array'; Line = '{"result":"page","where":"x","fields":["name"]}' }
+        [pscustomobject]@{ Name = 'fields unknown'; Line = '{"result":"all","where":"x","limit":1,"fields":"name,unknown"}' }
+        [pscustomobject]@{ Name = 'fields duplicate'; Line = '{"result":"paths","where":"x","fields":"name,name"}' }
+        [pscustomobject]@{ Name = 'fields with count'; Line = '{"result":"count","where":"x","fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with total'; Line = '{"result":"total","where":"x","fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with top'; Line = '{"result":"top","where":"x","n":1,"fields":"name"}' }
+        [pscustomobject]@{ Name = 'fields with compare'; Line = '{"result":"compare","where":["x","y"],"fields":"name"}' }
         [pscustomobject]@{ Name = 'non-object request'; Line = '[]' }
         [pscustomobject]@{ Name = 'empty object'; Line = '{}' }
         [pscustomobject]@{ Name = 'missing result'; Line = '{"where":"x"}' }
@@ -649,6 +700,9 @@ try {
     }
 
     $validContractRequests = @(
+        [pscustomobject]@{ Name = 'paths fields'; Line = '{"result":"paths","where":"offline-smoke-missing","fields":"dir,name"}' }
+        [pscustomobject]@{ Name = 'page fields'; Line = '{"result":"page","where":"offline-smoke-missing","fields":"date_created,is_dir"}' }
+        [pscustomobject]@{ Name = 'all fields'; Line = '{"result":"all","where":"offline-smoke-missing","limit":1,"fields":"extension,full_path"}' }
         [pscustomobject]@{ Name = 'count string'; Line = '{"result":"count","where":"offline-smoke-missing"}' }
         [pscustomobject]@{ Name = 'count empty where'; Line = '{"result":"count","where":""}' }
         [pscustomobject]@{ Name = 'count union'; Line = '{"result":"count","where":["offline-smoke-a","offline-smoke-b"]}' }
@@ -698,6 +752,15 @@ try {
 Assert-True ($contractOfflineCloseIssues.Count -eq 0) ($contractOfflineCloseIssues -join ' ')
 
 if ($Live) {
+    $instanceKind = 'default'
+    if ($PSBoundParameters.ContainsKey('Instance')) {
+        $script:LiveInstanceArgs = @('--instance', $Instance)
+        $instanceKind = 'named'
+    }
+    $doctor = Invoke-Native -Arguments @('--doctor')
+    Assert-True ($doctor.ExitCode -eq 0 -and $doctor.Stderr.Length -eq 0) 'Live doctor failed or wrote stderr.'
+    Assert-True ($doctor.Stdout -ceq ('{"ok":true,"instance":"' + $instanceKind + '","search":true}' + "`n")) 'Unexpected live doctor response.'
+
     $id = [guid]::NewGuid().ToString('N')
     $letters = -join ($id.ToCharArray() | ForEach-Object {
         if ([char]::IsDigit($_)) {
@@ -941,6 +1004,53 @@ if ($Live) {
         Assert-ApiError -Text $eightLimitedResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'guided summary whole-row max_bytes'
 
         $soloYearFilterQuery = $scope + $yearMarker + ' 年报'
+        $cliFields = Invoke-Native -Arguments @('--query', $yearQuery, '--fields', $allFields)
+        Assert-True ($cliFields.ExitCode -eq 0 -and $cliFields.Stderr.Length -eq 0) 'Live CLI --fields failed or wrote stderr.'
+        $projected = @(Read-Json -Text $cliFields.Stdout -Context 'live CLI fields')
+        Assert-True ($projected.Count -eq 4) 'Expected three projected files and one directory.'
+        # ConvertFrom-Json can coerce ISO strings to DateTime. Check the wire format before conversion.
+        $utcField = '"date_(?:modified|created)":(?:null|"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")(?=[,}])'
+        Assert-True ([regex]::Matches($cliFields.Stdout, $utcField).Count -eq 8) 'Expected UTC timestamps to the second or null.'
+        $directorySample = [pscustomobject]@{ Directory = $dirC; Name = [IO.Path]::GetFileName($yearDir); Content = $null }
+        foreach ($sample in ($yearSamples + $directorySample)) {
+            $matchesByName = @($projected | Where-Object { $_.name -ceq $sample.Name })
+            Assert-True ($matchesByName.Count -eq 1) 'Missing or duplicate projected name.'
+            $item = $matchesByName[0]
+            Assert-True (($item.PSObject.Properties.Name -join ',') -ceq $allFields) 'Projected keys or order differ.'
+            $isDir = $null -eq $sample.Content
+            $expectedPath = Join-Path $sample.Directory $sample.Name
+            if ($isDir) { $expectedPath += '\' }
+            Assert-True ($item.full_path -eq $expectedPath -and $item.dir -eq $sample.Directory) 'Projected path or parent differs.'
+            Assert-True ($item.is_dir -is [bool] -and $item.is_dir -eq $isDir) 'Projected is_dir differs.'
+            Assert-True ($item.extension -ceq [IO.Path]::GetExtension($sample.Name).TrimStart('.')) 'Projected extension differs.'
+            if ($isDir) {
+                Assert-True ($null -eq $item.size_bytes) 'Directory size must be null.'
+            } else {
+                Assert-True (($item.size_bytes -is [long] -or $item.size_bytes -is [int]) -and $item.size_bytes -eq $script:Utf8.GetByteCount($sample.Content)) 'Projected file size differs.'
+            }
+        }
+
+        foreach ($result in @('paths', 'all')) {
+            $line = ConvertTo-Json -InputObject @{ result = $result; where = $yearQuery; fields = $allFields; limit = 4 } -Compress
+            $response = Send-WorkerLine -Worker $contractLiveWorker -Line $line
+            Assert-True ($response -ceq $cliFields.Stdout.Trim()) "Contract $result projection differs from CLI."
+        }
+        $subset = 'size_bytes,is_dir,name'
+        $line = ConvertTo-Json -InputObject @{ result = 'page'; where = $yearQuery; fields = $subset; offset = 1; limit = 2 } -Compress
+        $page = Read-Json -Text (Send-WorkerLine -Worker $contractLiveWorker -Line $line) -Context 'live projected page'
+        Assert-True ($page.matched -eq 4 -and $page.returned -eq 2 -and $page.has_more -and $page.next_offset -eq 3) 'Projected page metadata differs.'
+        $expectedItems = @($projected[1..2] | Select-Object -Property ($subset -split ','))
+        Assert-True ((ConvertTo-Json -InputObject $page.items -Compress) -ceq (ConvertTo-Json -InputObject $expectedItems -Compress)) 'Projected page items or key order differ.'
+
+        $solo = $yearSamples[0]
+        $expectedSolo = [ordered]@{ size_bytes = $script:Utf8.GetByteCount($solo.Content); is_dir = $false; name = $solo.Name }
+        foreach ($intent in @('legacy', 'paths', 'latest', 'largest')) {
+            $request = @{ query = $soloYearFilterQuery; fields = $subset }
+            if ($intent -ne 'legacy') { $request.intent = $intent }
+            $response = Send-WorkerLine -Worker $liveWorker -Line (ConvertTo-Json -InputObject $request -Compress)
+            Assert-True ($response -ceq (ConvertTo-Json -InputObject @($expectedSolo) -Compress)) "Live worker $intent projection differs."
+        }
+
         $soloYearSummaryLine = ConvertTo-Json -InputObject @{ query = $soloYearFilterQuery; intent = 'summary'; name_year = 2024; scan_limit = 2 } -Compress
         $soloYearSummaryResponse = Send-WorkerLine -Worker $guidedLiveWorker -Line $soloYearSummaryLine
         $soloYearSummaryDoc = Read-Json -Text $soloYearSummaryResponse -Context 'live guided single filtered summary'

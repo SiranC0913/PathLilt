@@ -1,6 +1,6 @@
 ---
 name: 故障报告
-about: 报告 PathLilt 稳定版的问题
+about: 报告正式版或源码构建的问题
 title: "[故障] "
 labels: bug
 assignees: ""
@@ -13,7 +13,8 @@ assignees: ""
 - Windows 版本与架构（例如中文 Windows 11 x64）：
 - Everything 版本（验证范围为 Windows x64 与 Everything `1.5.0.1424b`，其他环境请注明）：
 - `& $pl --version` 的实际输出：
-- 使用方式：命令行 / `--worker` / `--worker --normalize` / `--worker --guided` / `--worker --normalize --guided` / 打包 Skill / 源码构建：
+- 使用方式：命令行 / `--worker` / `--worker --normalize` / `--worker --guided` / `--worker --normalize --guided` / `--worker --contract` / `--doctor` / `Find-PathLilt.ps1` / 打包 Skill / 源码构建：
+- 如涉及字段选择或对象输出，请注明字段、PowerShell 版本及是否使用 `-AsObject`：
 - 实例：默认实例 / 命名实例（请用合成名称）：
 - 是否使用 `--worker --normalize`，或请求中显式出现 `include_meta:false`；问题是否仅在归一化模式下出现：
 - 是否使用 `--worker --guided`；问题是否涉及 `top`、`top_each`、数组 `query`、重复查询、整行 `max_bytes` 或整行错误：
@@ -43,7 +44,7 @@ assignees: ""
 - 进程退出码：
 - `error.code`（如有）：
 - `error.exit`（如有）：
-- 是否出现 `SCAN_LIMIT_EXCEEDED` 或 `OUTPUT_LIMIT`：
+- 是否出现 `SCAN_LIMIT_EXCEEDED`、`RESULT_LIMIT_EXCEEDED` 或 `OUTPUT_LIMIT`：
 - 可公开的最小脱敏输出或错误对象：
 
 ## 已做检查

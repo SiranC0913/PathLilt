@@ -267,8 +267,7 @@ static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T ind
     return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
 }
 
-static bool derive_directory(const wchar_t *path, size_t length,
-                             wchar_t **out, Error *err)
+static size_t directory_length(const wchar_t *path, size_t length)
 {
     size_t end = length;
     size_t base;
@@ -279,12 +278,7 @@ static bool derive_directory(const wchar_t *path, size_t length,
     base = end;
     while (base != 0 && !is_path_separator(path[base - 1]))
         --base;
-    if (base == 0) {
-        *out = wide_slice_copy(path, 0);
-        if (*out == NULL)
-            return row_out_of_memory(err);
-        return true;
-    }
+    if (base == 0) return 0;
     parent_length = base;
     while (parent_length != 0 && is_path_separator(path[parent_length - 1]))
         --parent_length;
@@ -303,7 +297,13 @@ static bool derive_directory(const wchar_t *path, size_t length,
                path[5] == L':' && base == 7 && is_path_separator(path[6])) {
         parent_length = 7;
     }
-    *out = wide_slice_copy(path, parent_length);
+    return parent_length;
+}
+
+static bool derive_directory(const wchar_t *path, size_t length,
+                             wchar_t **out, Error *err)
+{
+    *out = wide_slice_copy(path, directory_length(path, length));
     if (*out == NULL)
         return row_out_of_memory(err);
     return true;
@@ -595,22 +595,25 @@ bool own_path(AggRow *row, Error *err)
     return true;
 }
 
-static yyjson_mut_val *wide_string_value(yyjson_mut_doc *doc,
-                                         const wchar_t *text)
+static yyjson_mut_val *wide_slice_value(yyjson_mut_doc *doc,
+                                        const wchar_t *text, size_t length)
 {
     char *utf8 = NULL;
-    size_t length;
     size_t utf8_length = 0;
     yyjson_mut_val *value = NULL;
 
-    if (doc == NULL || text == NULL)
-        return NULL;
-    length = wcslen(text);
     if (wide_to_utf8(text, length, &utf8, &utf8_length)) {
         value = yyjson_mut_strncpy(doc, utf8, utf8_length);
         free(utf8);
     }
     return value;
+}
+
+static yyjson_mut_val *wide_string_value(yyjson_mut_doc *doc,
+                                         const wchar_t *text)
+{
+    if (doc == NULL || text == NULL) return NULL;
+    return wide_slice_value(doc, text, wcslen(text));
 }
 
 yyjson_mut_val *row_path(yyjson_mut_doc *doc, const AggRow *row)
@@ -666,6 +669,70 @@ static bool format_utc(uint64_t modified, char output[21])
                        system_time.wHour, system_time.wMinute,
                        system_time.wSecond);
     return written == 20;
+}
+
+/* Use the same file name, directory, size and time rules as aggregation.
+   Projection preserves extension case and also includes folder rows. */
+bool append_projection(const Request *req, const EVERYTHING3_RESULT_LIST *results,
+                       SIZE_T index, const wchar_t *path, size_t length,
+                       yyjson_mut_doc *doc, yyjson_mut_val *items,
+                       uint64_t *minimum_bytes, Error *err)
+{
+    bool folder = Everything3_IsFolderResult(results, index);
+    size_t end = length;
+    uint64_t size = UINT64_MAX, modified = UINT64_MAX, created = UINT64_MAX;
+    char stamp[21];
+
+    /* Even beyond budget, surface later property errors before OUTPUT_LIMIT. */
+    if (!folder && (req->column_mask & (1u << COL_SIZE)) &&
+        !read_size(results, index, &size, err)) return false;
+    if ((req->column_mask & (1u << COL_MODIFIED)) &&
+        !read_modified(results, index, &modified, err)) return false;
+    if (req->column_mask & (1u << COL_CREATED)) {
+        created = Everything3_GetResultDateCreated(results, index);
+        if (created == UINT64_MAX && Everything3_GetLastError() != EVERYTHING3_OK)
+            return row_fail(err, "EVERYTHING_IPC_ERROR", "Everything IPC request failed");
+    }
+    if (req->max_bytes && *minimum_bytes >= req->max_bytes) return true;
+    while (end && is_path_separator(path[end - 1])) --end;
+    NameParts parts = locate_name_parts(path, end, false);
+    yyjson_mut_val *item = yyjson_mut_obj(doc);
+    if (!item) return row_out_of_memory(err);
+    *minimum_bytes += 2; /* braces, excluding commas and array framing */
+    for (unsigned i = 0; i < req->column_count; ++i) {
+        unsigned id = req->columns[i];
+        const char *key = column_name(id);
+        yyjson_mut_val *val = NULL;
+        if (id == COL_IS_DIR) {
+            val = yyjson_mut_bool(doc, folder);
+        } else if (id == COL_SIZE) {
+            val = size == UINT64_MAX ? yyjson_mut_null(doc) : yyjson_mut_uint(doc, size);
+        } else if (id == COL_MODIFIED || id == COL_CREATED) {
+            val = format_utc(id == COL_MODIFIED ? modified : created, stamp)
+                ? yyjson_mut_strncpy(doc, stamp, 20) : yyjson_mut_null(doc);
+        } else {
+            const wchar_t *text = path;
+            size_t count = length;
+            if (id == COL_NAME) {
+                text += parts.base;
+                count = end - parts.base;
+            } else if (id == COL_DIR) {
+                count = directory_length(path, length);
+            } else if (id == COL_EXTENSION) {
+                size_t start = !folder && parts.body_end < end ? parts.body_end + 1 : end;
+                text += start;
+                count = end - start;
+            }
+            val = wide_slice_value(doc, text, count);
+        }
+        if (!val || !yyjson_mut_obj_add_val(doc, item, key, val))
+            return row_out_of_memory(err);
+        /* Only a lower bound; emit_doc checks the escaped line including LF. */
+        *minimum_bytes += strlen(key) + 3 +
+            (yyjson_mut_is_str(val) ? yyjson_mut_get_len(val) + 2 : 1);
+    }
+    if (!yyjson_mut_arr_add_val(items, item)) return row_out_of_memory(err);
+    return true;
 }
 
 yyjson_mut_val *row_item(yyjson_mut_doc *doc, const AggRow *row)

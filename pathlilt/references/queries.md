@@ -1,21 +1,21 @@
 # PathLilt 查询速查
 
-适用于 Windows x64 独立构建。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
+适用于 PathLilt `0.10.0-dev` 的 Windows x64 独立构建。仅通过 Everything 1.5 SDK3 读取当前运行索引，不递归磁盘、不搜内容、不提供快照，也不适用于离线索引或其他 Everything 版本。下文 `$pl` 指实际的 `pathlilt.exe`。`--instance NAME` 只可在启动时指定，目标不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`），不回退默认实例。错误对象含 `code`、`message`、`exit`，下文 `error.exit` 指其中的 `exit`。
 
-默认 Skill 使用引导模式。需要分页总数时，可另启下列 Worker。两种入口使用各自的参数。
+`--worker --contract` 是稳定的 JSONL 入口，每行用 `result` 指定输出，用 `where` 指定查询条件。原有 `--query` CLI 和 `--worker`（含 `--normalize`、`--guided`）继续支持 `query` 与可选的 `intent`。两套请求字段不能混用。
 
 ## 结果契约 Worker（`--worker --contract`）
 
-`& $pl --worker --contract`（可加 `--instance NAME`）是独立于旧入口的实验性 JSONL Worker。`--contract` 必须与 `--worker` 同用，且不能与 `--normalize`、`--guided` 或 `--query`、`--max-bytes`、`--help`、`--version` 等其他选项同用，否则返回单行 `INVALID_ARGUMENT`（`error.exit=3`）。每行只接受新字段 `result`、`where`、`by`、`n`、`order`、`limit`、`offset`、四个年份字段、`max_bytes`、`scan_limit`；旧字段 `query`、`intent`、`group_by`、`rank` 等一律按未知字段拒绝。完整白名单、类型约束、`where` 语法子集与错误见 `native/README.md` 的“结果契约 Worker”。
+以 `& $pl --worker --contract` 启动，可另加 `--instance NAME`。`--contract` 必须与 `--worker` 同用，不能与 `--normalize`、`--guided`、`--query`、`--fields`、`--max-bytes`、`--doctor`、`--help`、`--version` 等选项同用，否则返回单行 `INVALID_ARGUMENT`（`error.exit=3`）。每行必填 `result` 和 `where`，其余字段按下表选用。`query`、`intent`、`group_by`、`rank`、`include_meta` 等旧字段一律按未知字段拒绝。完整白名单、类型约束、`where` 语法子集与错误见 `native/README.md` 的“结果契约 Worker”。
 
 | `result` | 返回 | 可用专用字段（另加年份字段与 `max_bytes`） |
 |---|---|---|
 | `count` | 整数命中数；带 `by` 时为每组 `files` 的分组对象 | `by`；无 `by` 且无年份字段时不可用 `scan_limit` |
 | `total` | 精简汇总 `files`、`folders`、`total_size_bytes`、`unknown_size`；带 `by` 时另含每组字节 | `by`、`scan_limit` |
 | `top` | 整体排名 `paths`；带 `by` 时为每组 Top `paths` | `n`（必填）、`by`、`order`、`scan_limit` |
-| `paths` | 单页路径数组（无元数据） | `limit`、`offset`；仅在有年份字段时可用 `scan_limit` |
-| `all` | 完整小列表路径数组（无元数据），成功响应与未截断 `paths` 逐字节相同 | 必填 `limit`（`1..50000`，无默认）；禁止 `offset`（写 `0` 也拒绝）；年份与 `scan_limit` 规则同 `paths` |
-| `page` | 带 `matched` 的分页对象 | 同 `paths` |
+| `paths` | 单页路径或对象数组（无元数据） | `limit`、`offset`、`fields`。仅在有年份字段时可用 `scan_limit` |
+| `all` | 完整小列表（路径或对象数组，无元数据），与相同条件和字段下未截断的首页 `paths` 逐字节相同 | 必填 `limit`（`1..50000`，无默认），可选 `fields`。禁止 `offset`（写 `0` 也拒绝）。年份与 `scan_limit` 规则同 `paths` |
+| `page` | 带 `matched` 的分页对象，`items` 为路径或对象数组 | `limit`、`offset`、`fields`。仅在有年份字段时可用 `scan_limit` |
 | `compare` | 与 `where` 等长的汇总数组，按请求顺序 | `scan_limit`；`where` 必须是 2..8 个字符串的数组 |
 
 - **结果含义**：无 `by` 的 `count` 是全部命中数，未带年份字段时包含目录。`total`、`top` 与分组结果沿用旧聚合语义：始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，此时只统计按 Path 升序取回的最多 `scan_limit` 项。`top` 的 `paths` 可少于 `n`（缺排名属性不参与），同值按 UTF-16 路径升序。`paths`、`page`、`all` 固定按名称升序，没有 `sort`、`descending`；`all` 不得带 `by`、`n`、`order`、`offset`。分组结果固定按默认 50 行展示且契约入口无法调整，`groups_truncated=true` 时 `rows` 少于 `group_count`，需收窄查询或改用旧入口。
@@ -35,7 +35,7 @@
 - 0.9.0 可用 `{"result":"all","where":"file: ext:pdf","limit":13,"max_bytes":16384}`，核对成功返回的数组长度与原总数。
 - 0.7.0 可用 `{"result":"page","where":"file: ext:pdf","offset":0,"limit":13,"max_bytes":16384}`。成功后确认 `has_more=false`、`next_offset=null`，且 `returned`、`matched` 和 `items` 长度都等于原总数。
 
-再逐项比较完整路径和顺序。任一项不符时，舍弃原清单，最多从头重查一次。两次结果一致只说明两次观测相符。若页长、条数或字节预算不允许一次读全，应说明无法完成核对。
+再逐项比较完整路径和顺序。若使用 `fields`，各页与复读请求都要选入 `full_path`，同名文件可能位于不同目录。任一项不符时，舍弃原清单，最多从头重查一次。两次结果一致只说明两次观测相符。若页长、条数或字节预算不允许一次读全，应说明无法完成核对。
 
 ```powershell
 $requests = @'
@@ -51,7 +51,80 @@ $requests = @'
 $requests | & $pl --instance 'WorkIndex' --worker --contract
 ```
 
-`page` 成功响应字段关系示意（不是实机结果）：`{"items":["D:\\Docs\\a.pdf"],"matched":12,"returned":1,"limit":1,"offset":0,"has_more":true,"next_offset":1}`；`count` 返回整数，`paths` 与 `all` 返回路径数组（`all` 为完整小列表，需必填 `limit` 且禁 `offset`），`compare` 返回与请求等长的 `total` 形状对象数组。示例目录与名称均为占位，实际查询须说明授权范围、目录尾反斜杠与是否只查文件。PowerShell 7 可直接管道送请求；Windows PowerShell 5.1 下含非 ASCII 的请求应写入 UTF-8 字节流到标准输入，并按 UTF-8 解码输出。
+省略 `fields` 时，`page` 成功响应示意：`{"items":["D:\\Docs\\a.pdf"],"matched":12,"returned":1,"limit":1,"offset":0,"has_more":true,"next_offset":1}`；`count` 返回整数，`paths` 与 `all` 返回路径数组（`all` 为完整小列表，需必填 `limit` 且禁 `offset`），`compare` 返回与请求等长的 `total` 形状对象数组。示例目录与名称均为占位，实际查询须说明授权范围、目录尾反斜杠与是否只查文件。PowerShell 7 可直接管道送请求；Windows PowerShell 5.1 下含非 ASCII 的请求应写入 UTF-8 字节流到标准输入，并按 UTF-8 解码输出。
+
+## 列表字段（`--fields` / `fields`）
+
+原生 CLI 用 `--fields 'name,size_bytes'`，JSONL 在请求顶层写 `"fields":"name,size_bytes"`。两者都用小写、无空格的英文逗号分隔字符串。可从下表任选 1 到 8 个字段，每个字段只能出现一次。重复项（即使不相邻）、空串、空项、空白、大小写错误、未知字段和 JSON 数组均返回 `INVALID_ARGUMENT`，例如 `"name,dir,name"`、`"name, size_bytes"`、`["name"]`。
+
+| 字段 | 每项的值 |
+|---|---|
+| `full_path` | 完整路径。目录保留尾反斜杠 `\`，文件不带尾反斜杠。 |
+| `name` | 文件名（含扩展名）或目录名，不含父路径和尾反斜杠。 |
+| `dir` | 父目录路径，通常无尾反斜杠，盘根保留，如 `D:\`。 |
+| `extension` | 最后一个点后的扩展名，无点，保留原大小写，如 `a.tar.Gz` 得 `"Gz"`。目录、无扩展名、仅有一个前导点的文件名（如 `.gitignore`）及末尾为点的文件名均得 `""`。 |
+| `is_dir` | JSON 布尔值，目录为 `true`，文件为 `false`。 |
+| `size_bytes` | 文件大小，单位为字节，空文件为 `0`。目录或大小未知时为 `null`。 |
+| `date_modified` | 修改时间，UTC 秒级字符串 `YYYY-MM-DDTHH:mm:ssZ`，未知为 `null`。 |
+| `date_created` | 创建时间，格式同 `date_modified`，未知为 `null`。 |
+
+仅以下列表请求接受字段选择。计数、聚合、分组、排名（包括 `top` 和 `top_each`）及 `compare` 均拒绝该参数。
+
+- 普通列表（无 `intent` 的 `--query` 或 JSONL `query`）和 `intent` 为 `paths`、`latest`、`largest` 的请求可用 `--include-meta` 或 `include_meta:true` 返回分页对象，仍不含 `matched`。
+- 契约 Worker 仅 `result` 为 `paths`、`page`、`all` 时可用 `fields`。只有 `page` 带分页元数据及 `matched`。
+
+省略字段选择时，原生列表仍返回路径字符串。指定后，顶层数组或分页对象的 `items` 数组中，每个路径字符串换成一个对象。对象仅含所选键，按请求顺序输出，即使只选 `full_path` 也返回对象。筛选、排序、条数、分页结构和预算规则不变。`max_bytes` 按实际输出的完整 JSON（含键名、转义和末尾 LF）计算 UTF-8 字节。`all` 仍依次检查 `scan_limit`、`limit`、`max_bytes`，超限不返回部分结果。
+
+例如，契约 Worker 分页查询目录及文件时，可按下列顺序取四个字段。
+
+```jsonl
+{"result":"page","where":"\"D:\\Docs\\\"","fields":"name,is_dir,extension,size_bytes","limit":2,"max_bytes":4096}
+```
+
+假设命中一个目录和一个文件，响应示意如下。
+
+```json
+{"items":[{"name":"Archive.D","is_dir":true,"extension":"","size_bytes":null},{"name":"report.PDF","is_dir":false,"extension":"PDF","size_bytes":2048}],"matched":2,"returned":2,"limit":2,"offset":0,"has_more":false,"next_offset":null}
+```
+
+原生 CLI 可直接选择字段。下面分别查询普通列表和最近修改的文件。
+
+```powershell
+& $pl --query 'file: "D:\Docs\" ext:pdf' --fields 'name,size_bytes' --limit 10
+& $pl --query 'file: "D:\Docs\" ext:pdf' --intent latest --fields 'date_modified,full_path' --limit 5
+```
+
+原有 `--worker` 的 `intent` 请求也可在同一行选择字段并要求分页元数据。
+
+```jsonl
+{"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"largest","fields":"size_bytes,name","limit":5,"include_meta":true}
+```
+
+## 连接检查与 PowerShell 脚本
+
+`--doctor` 通过计数查询检查 Everything 连接和搜索，仅可另加 `--instance NAME`。默认实例成功时输出 `{"ok":true,"instance":"default","search":true}`，命名实例的 `instance` 为 `"named"`。不输出命中数、实例名或路径。命令成功时进程退出码为 `0`。连接失败时进程退出码为 `3`，具体原因看 JSON 的 `error.code` 和 `error.exit`，例如实例不可用时分别为 `EVERYTHING_NOT_RUNNING` 和 `8`。此检查不能证明索引已覆盖某个目录。
+
+```powershell
+& $pl --doctor
+& $pl --instance 'WorkIndex' --doctor
+```
+
+PowerShell 7.5+ 可从 PathLilt 包根目录调用 `scripts/Find-PathLilt.ps1`。将 `-Root` 换成已授权且存在的目录。脚本默认返回含所选字段的 JSON 文本，`-AsObject` 将其转为 PowerShell 对象，时间保留为字符串。只需路径时用 `-PathsOnly`。
+
+```powershell
+.\scripts\Find-PathLilt.ps1 -Root 'D:\Docs' -Type File -Ext pdf -Fields 'name,size_bytes,date_modified' -Limit 5 -AsObject
+```
+
+脚本是常用操作的迁移入口。它只调用同一个包里的 `bin/pathlilt.exe`，未提供旧脚本的批处理、自选 ES 程序或超时设置。
+
+| 目标 | 参数与行为 |
+|---|---|
+| 控制范围 | `-Root` 为已存在的本地文件系统目录，默认含下级目录。仅查直属项加 `-NoRecurse`。可加 `-Type File`、`-Type Folder` 或 `-Ext pdf,docx`（不带点）。 |
+| 追加条件 | `-Query` 是 Everything 表达式。与范围条件合用时，整个表达式放在一组尖括号内，OR 的各分支共用范围。请配平引号和分组符，可使用 `size:>1024` 等数字比较。 |
+| 选择输出 | 默认字段为 `full_path,name,dir,size_bytes,date_modified,extension,is_dir`。创建时间须显式选择。脚本允许 `-Fields` 传数组或逗号分隔字符串，并去除两端空白、转小写。仅列路径用 `-PathsOnly`，不可同时指定字段。 |
+| 排序与分页 | `-Sort Name/Path/Size/Modified/Created/Extension`，默认按名称升序。降序加 `-Descending`。每页默认 50 条，用 `-Limit`、`-Offset`、`-IncludeMeta` 逐页读取。 |
+| 转为对象 | `-AsObject` 逐项送入管道，需保留零项或单项数组时用 `@(& $find ...)`。启用 `-IncludeMeta` 后输出一个分页对象，记录在 `items` 中，无 `matched`。 |
+| 仅计数 | `-CountOnly` 不能搭配分页、排序或字段参数。可加 `-AsObject` 取得整数。命令失败会抛出异常。 |
 
 ## 查询与路径安全
 
@@ -63,7 +136,7 @@ $requests | & $pl --instance 'WorkIndex' --worker --contract
 
 ## 名称年份筛选
 
-- 筛选条件对所有 intent 及既有 CLI、JSONL 接口通用，`query` 仍必填。JSONL 在顶层使用下列四个字段，至多出现一个，省略表示不筛选：
+- 筛选条件适用于所有入口。契约 Worker 必填 `where`，原有 CLI 与 JSONL 入口仍必填 `query`。JSONL 在顶层使用下列四个字段，至多出现一个，省略表示不筛选：
 
 | JSONL 字段 | CLI | 匹配含义 |
 |---|---|---|
@@ -85,36 +158,36 @@ $requests | & $pl --instance 'WorkIndex' --worker --contract
 
 `--intent` 与 JSONL `intent` 只接受小写值。默认严格校验下，出现 `intent` 后只传所需且允许的字段：公共字段为 `query`、`intent`、`max_bytes` 及四选至多一的 `name_year`/`name_year_missing`/`name_year_in`/`name_year_not_in`，其余仅限该行参数；无关、默认值或 `false` 项也省略。未列字段（含其他 intent 的专用字段及显式 `aggregate`、`count_only`、`sort`、`descending`）即使为 `false` 或默认值也一律拒绝，如聚合禁 `include_meta:false`、未筛年的非聚合请求禁 `scan_limit`。CLI 连字符对应 JSONL 下划线。
 
-JSONL Worker 可用 RC6 启动选项 `--normalize`（可与 `--instance NAME` 同用）获得一个严格限定的兼容例外。它只对显式 `intent` 为 `count`、`summary`、`groups`、`sizes`、`top` 且 `include_meta` 为布尔值 `false` 的请求忽略该字段，效果等同未写 `include_meta`，仍返回该 intent 原本的整数或精简对象。`include_meta:true`、非布尔值（如 `0`、`1`、`"false"`、`null`）、其他未列字段、缺少必填 `group_by`/`top`、参数越界以及未给 `intent` 的旧请求冲突仍然拒绝。`paths`、`latest`、`largest` 原本就允许布尔 `include_meta`：`false` 返回路径数组，`true` 返回分页对象。`--normalize` 不是请求字段，不适用于普通 `--query` CLI，也不改变规范 Schema；省略它时 Worker 仍是严格默认模式。
+JSONL Worker 可用 RC6 启动选项 `--normalize`（可与 `--instance NAME` 同用）获得一个严格限定的兼容例外。它只对显式 `intent` 为 `count`、`summary`、`groups`、`sizes`、`top` 且 `include_meta` 为布尔值 `false` 的请求忽略该字段，效果等同未写 `include_meta`，仍返回该 intent 原本的整数或精简对象。`include_meta:true`、非布尔值（如 `0`、`1`、`"false"`、`null`）、其他未列字段、缺少必填 `group_by`/`top`、参数越界以及未给 `intent` 的旧请求冲突仍然拒绝。`paths`、`latest`、`largest` 原本就允许布尔 `include_meta`：`false` 返回数组，`true` 返回分页对象。两者均可用 `fields` 选择每项的字段。`--normalize` 不是请求字段，不适用于普通 `--query` CLI，也不改变规范 Schema；省略它时 Worker 仍是严格默认模式。
 
 JSONL Worker 还可用 RC7 启动选项 `--guided`（可与 `--instance NAME`、`--normalize` 同用；须与 `--worker` 同用）。它只在引导模式改变显式 `intent` 请求：`top` 禁止 `group_by`，各组分别排名改用必须带 `group_by` 的 `top_each`，显式 `summary` 的 `query` 可为 2..8 个字符串的数组。`--guided` 不是请求字段，不适用于普通 `--query` CLI，也不改变默认 Worker、旧请求或规范 Schema；省略时行为与 RC6 相同。
 
 | intent | 必填与可选专用参数 | 用途 |
 |---|---|---|
 | `count` | 无专用参数；年份筛选时可选 `scan_limit` | 总数整数 |
-| `paths` | 可选 `limit`、`offset`、`include_meta`；年份筛选时另可 `scan_limit` | 路径数组或分页元数据 |
-| `latest`、`largest` | 可选 `limit`、`offset`、`include_meta`；年份筛选时另可 `scan_limit` | 按修改时间或大小降序，缺省 `limit=5` |
+| `paths` | 可选 `limit`、`offset`、`include_meta`、`fields`，年份筛选时另可 `scan_limit` | 路径或对象数组，可带分页元数据 |
+| `latest`、`largest` | 可选 `limit`、`offset`、`include_meta`、`fields`，年份筛选时另可 `scan_limit` | 按修改时间或大小降序，缺省 `limit=5` |
 | `summary` | 可选 `scan_limit` | 精简汇总；仅 `--guided` 下 `query` 可为 2..8 个字符串的数组 |
 | `groups`、`sizes` | 必填 `group_by`，可选 `group_limit`、`scan_limit` | 精简分组计数或大小 |
 | `top` | 必填 `top`，可选 `rank`、`group_by`、`scan_limit`，分组时另可 `group_limit` | 默认模式全局或每组 Top；`--guided` 下禁止 `group_by`，只做整体 Top |
 | `top_each`（仅 `--guided`） | 必填 `group_by` 与 `top`，可选 `rank`、`group_limit`、`scan_limit` | 每组分别 Top，沿用 `top` 的排名、截断与输出规则 |
 
-`limit` 为 `1..50000`（`paths` 默认 50），`offset` 为 `0..2147483647` 且 `offset+limit<=2147483647`。`top` 为 `1..50`。`rank` 默认 `largest`，可取 `largest`、`smallest`、`latest`、`oldest`。`group_limit` 为 `1..1000`、默认 50。`scan_limit` 为 `1..250000`、默认 100000。`max_bytes` 所有模式可设，为 `128..16777216`。JSONL 每行请求（不含 LF）不超过 65536 UTF-8 字节。尽量用一次请求完成需求，勿下载明细自行统计。需完整排名对象时用 `--aggregate --rank RANK --top N`。
+`limit` 为 `1..50000`（`paths` 默认 50），`offset` 为 `0..2147483647` 且 `offset+limit<=2147483647`。`top` 为 `1..50`。`rank` 默认 `largest`，可取 `largest`、`smallest`、`latest`、`oldest`。`group_limit` 为 `1..1000`、默认 50。`scan_limit` 为 `1..250000`、默认 100000。`max_bytes` 所有查询模式可设，为 `128..16777216`。JSONL 每行请求（不含 LF）不超过 65536 UTF-8 字节。尽量用一次请求完成需求，勿下载明细自行统计。需完整排名对象时用 `--aggregate --rank RANK --top N`。
 
 `--guided` 下的 `top` 只做整体排名，带 `group_by` 或 `group_limit` 一律拒绝；`top_each` 必须同时给出 `group_by` 与 `top`，缺一即 `INVALID_ARGUMENT`。`top_each` 的 `top`、`rank`、`group_limit`、`scan_limit` 范围与默认值同 `top`，输出为分组精简对象，`columns` 为所选维度、`files`、`paths`。默认 Worker 仍拒绝 `top_each` 与数组 `query`；引导 Worker 与 `--normalize` 同用时，`top_each` 按 `top` 的规则忽略布尔 `include_meta:false`。
 
-可选 `references/request.schema.json`（若附带）只校验含 `intent` 的单条已解析 JSONL 请求，旧式无 `intent` 请求不在范围内。它覆盖对象形状、逐 intent 字段白名单与必填、类型及整数边界、四个年份字段互斥、非聚合 `scan_limit` 仅限年份筛选、`group_by` 语法与去重、`group_limit` 依赖 `group_by` 及 `query` 的控制字符与纯空白；最终以原生解析为准。Schema 保持严格请求契约，不因 `--normalize` 或 `--guided` 放宽：不接受 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta:false`，也不包含 `--guided` 专用的 `top_each` 与数组 `query`。schema 不检查 65536 字节行长、UTF-8 合法性、重复 JSON 成员、`query` 的 `INT_MAX` 字节上限或 `offset+limit<=2147483647`，也识别不出会被原生拒绝的 `1.0`、`1e3` 等整值浮点。
+可选 `references/request.schema.json`（若附带）只校验含 `intent` 的单条已解析 JSONL 请求，旧式无 `intent` 的请求和 `--worker --contract` 的 `result`/`where` 请求均不在范围内。它覆盖对象形状、逐 intent 字段白名单与必填、类型及整数边界、四个年份字段互斥、非聚合 `scan_limit` 仅限年份筛选、`fields`（仅 `paths`、`latest`、`largest`）与 `group_by` 的语法及字段唯一性、`group_limit` 依赖 `group_by` 及 `query` 的控制字符与纯空白；最终以原生解析为准。Schema 保持严格请求契约，不因 `--normalize` 或 `--guided` 放宽：不接受 `count`、`summary`、`groups`、`sizes`、`top` 的 `include_meta:false`，也不包含 `--guided` 专用的 `top_each` 与数组 `query`。schema 不检查 65536 字节行长、UTF-8 合法性、重复 JSON 成员、`query` 的 `INT_MAX` 字节上限或 `offset+limit<=2147483647`，也识别不出会被原生拒绝的 `1.0`、`1e3` 等整值浮点。
 
 ## 分组、时间与输出列
 
 - `group_by` 必须是小写、无空格、无重复的逗号分隔字符串，JSONL 同样写字符串，禁止数组，如 `"group_by":"name_year,extension"`。维度为 `extension`、`directory`、`year`、`size_bucket`、`name_year`。输出列、组键比较和顺序固定为此次序，不受输入排列影响。
-- `extension` 取最后扩展名并转小写，不含点，无扩展名为 `""`。`directory` 是完整父路径，无尾斜杠并保留盘根。`size_bucket` 取 `"0"`、`"1-1023"`、`"1KiB-1MiB"`、`"1MiB-1GiB"`、`"1GiB+"`，缺失为 `"unknown"`。目录不形成组。
+- 分组维度 `extension` 取最后扩展名并转小写，不含点，无扩展名为 `""`。`directory` 是完整父路径，无尾斜杠并保留盘根。`size_bucket` 取 `"0"`、`"1-1023"`、`"1KiB-1MiB"`、`"1MiB-1GiB"`、`"1GiB+"`，缺失为 `"unknown"`。目录不形成组。
 - `year` 是 Windows 本地时区的修改年，缺失为 `null`。`name_year` 从文件名本体（排除父目录及最后扩展名）取首个独立四位 ASCII 年份，数值须在 `1900..2099` 且前后不能紧邻 ASCII 数字，未命中为 `null`。例如 `Report_2021_2024.final.pdf` 得 `2021`，`1899-2024.txt` 得 `2024`，`v2024a.md` 得 `2024`，`file20240512.txt`、`２０２４.txt`、`C:\2024\notes.txt` 得 `null`。`year`、`name_year` 可作分组维度，但不能在 query 中写 `year:…`、`name_year:…`；名称年份直接用顶层筛选字段，普通包含年份字样仍用裸词。二者与创建或访问时间无关。
 - 用户说“某年文件”时，先澄清指名称年份还是修改年。涉及多年、区间端点、是否包含无年份、包含还是排除、或“非某年”是否保留无年份时，若这些条件存在歧义，先澄清再查询；能在单次集合请求表达时不要拆成多次。区间年份必须全部枚举。
 - `name_year` 分组中的 `null` 已表示名称年份缺失的文件，足以回答缺年份概况。仅当用户明确需要路径明细时才另查，不以额外 `paths` 重复验证已有分组。需要直接筛出缺年份文件时用 `name_year_missing=true` 或含 `null` 的集合，不要用 `name_year:null` 之类的 query。`name_year_missing` 只表示文件名未解析到年份，不等同于相对某个基准清单缺少文件。
 - 以下成功输出字段均位于响应顶层。单查询 `summary` 始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，并含 `files`、`folders`、`total_size_bytes`、`unknown_size`。`groups`、`sizes`、分组 `top`（默认模式）与 `top_each`（引导模式）同样始终含 `complete`，仅 `complete=false` 时另含 `matched`、`scanned`，并含 `group_count`、`groups_truncated`、`columns`、`rows`。`group_count` 是扫描范围内全部不同组数，`groups_truncated` 表示 `rows` 是否被 `group_limit` 截断。无分组 `top` 只含 `complete`（不完整时另含 `matched`、`scanned`）与顶层 `paths`，禁止 `group_limit`。引导模式下数组 `query` 的 `summary` 响应为顶层 JSON 数组，每项同单查询 `summary` 对象，顺序与请求一致。旧 `--aggregate` 始终含 `matched`、`scanned`、`complete`，完整对象字段见 `native/README.md`。
 - `groups` 的列是“所选维度、`files`”。`sizes` 再加 `total_size_bytes`、`unknown_size`，其中大小合计只含已知大小，`unknown_size` 是缺失大小的文件数。分组 `top` 与 `top_each` 的列是“所选维度、`files`、`paths`”，其中 `files` 是该组全部扫描文件数，`paths` 是按排名顺序排列的该组 Top 路径数组。`rows` 每行与 `columns` 按位置对应，行按 `files` 降序，再按固定维度升序。`group_limit` 只截断展示，不改变 `group_count`。
-- `paths`、`latest`、`largest` 默认返回路径数组。`include_meta=true` 返回含 `items`、`returned`、`limit`、`offset`、`has_more`、`next_offset` 的分页对象。`items` 是本页路径数组，`returned` 是本页条数，`limit`、`offset` 是本次生效值，`has_more` 表示后续是否还有命中，有后续时 `next_offset` 为 `offset+returned`，否则为 `null`。
+- `paths`、`latest`、`largest` 默认返回路径数组。`include_meta=true` 返回含 `items`、`returned`、`limit`、`offset`、`has_more`、`next_offset` 的分页对象。`items` 是本页数组，省略 `fields` 时各项为路径字符串，指定时各项为对象，`returned` 是本页条数，`limit`、`offset` 是本次生效值，`has_more` 表示后续是否还有命中，有后续时 `next_offset` 为 `offset+returned`，否则为 `null`。
 
 ## 去重查询、Top、完整性与判空
 
@@ -183,7 +256,7 @@ JSONL 示例中 `group_by` 是字符串，年份字段位于顶层，每行独�
 {"query":"file: \"D:\\Docs\\\" ext:pdf","intent":"top","group_by":"directory","top":2,"rank":"largest","max_bytes":32768}
 ```
 
-RC7 引导 Worker（可用 `& $pl --instance 'WorkIndex' --worker --normalize --guided` 启动）区分整体与分组排名，并可在同一行比较多个地区或其他条件的汇总。以下请求仅引导 Worker 接受；默认 Worker 拒绝 `top_each`、带 `group_by` 的 `top` 与数组 `query`。响应中的路径与数值仅示意字段关系：
+RC7 引导 Worker（可用 `& $pl --instance 'WorkIndex' --worker --normalize --guided` 启动）区分整体与分组排名，并可在同一行比较多个地区或其他条件的汇总。以下示例中，默认 Worker 拒绝 `top_each` 与数组 `query`，分组排名仍用带 `group_by` 的 `top`。响应中的路径与数值仅示意字段关系：
 
 ```jsonl
 {"query":"file: \"D:\\Docs\\\" ext:log","intent":"top","top":3,"rank":"largest"}
