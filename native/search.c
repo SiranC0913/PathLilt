@@ -214,13 +214,12 @@ bool run_query(const Request *req, const wchar_t *instance,
     }
     name_only = !req->aggregate && req->count_only && name_year_filter;
     if (req->aggregate) {
-        need_path = name_year_filter || req->top > 0 ||
-                    (req->group_by & (GROUP_EXT | GROUP_DIR | GROUP_NAME_YEAR)) != 0;
+        DWORD text_property = aggregate_text_property(req);
         need_modified = req->top > 0 || (req->group_by & GROUP_YEAR) != 0;
         if (!Everything3_AddSearchSort(state, EVERYTHING3_PROPERTY_ID_PATH, TRUE) ||
             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_SIZE) ||
-            (need_path &&
-             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_FULL_PATH)) ||
+            (text_property != EVERYTHING3_INVALID_PROPERTY_ID &&
+             !Everything3_AddSearchPropertyRequest(state, text_property)) ||
             (need_modified &&
              !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_DATE_MODIFIED))) {
             api_fail(err, Everything3_GetLastError());

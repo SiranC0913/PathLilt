@@ -170,8 +170,9 @@ static wchar_t *wide_slice_copy(const wchar_t *text, size_t length)
     return copy;
 }
 
-static bool fetch_full_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
-                            wchar_t **out, size_t *out_length, Error *err)
+static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
+                              bool name_only, wchar_t **out,
+                              size_t *out_length, Error *err)
 {
     wchar_t *buffer = NULL;
     unsigned attempt;
@@ -179,7 +180,9 @@ static bool fetch_full_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index
     *out = NULL;
     *out_length = 0;
     for (attempt = 0; attempt < 4; ++attempt) {
-        SIZE_T needed = Everything3_GetResultFullPathNameW(results, index, NULL, 0);
+        SIZE_T needed = name_only
+            ? Everything3_GetResultNameW(results, index, NULL, 0)
+            : Everything3_GetResultFullPathNameW(results, index, NULL, 0);
         SIZE_T capacity;
         SIZE_T copied;
         wchar_t *grown;
@@ -196,7 +199,9 @@ static bool fetch_full_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index
             return row_out_of_memory(err);
         }
         buffer = grown;
-        copied = Everything3_GetResultFullPathNameW(results, index, buffer, capacity);
+        copied = name_only
+            ? Everything3_GetResultNameW(results, index, buffer, capacity)
+            : Everything3_GetResultFullPathNameW(results, index, buffer, capacity);
         if (copied >= capacity)
             continue;
         if (copied != needed - 1 || buffer[copied] != L'\0')
@@ -399,7 +404,7 @@ bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
 {
     AggRow loaded;
     size_t path_length = 0;
-    bool need_path;
+    DWORD text_property;
     bool need_modified;
     bool filter_name_year;
 
@@ -412,13 +417,12 @@ bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
     if (!read_size(results, index, &loaded.size, err))
         goto failed;
     filter_name_year = has_year_filter(req);
-    need_path = filter_name_year || req->top != 0 ||
-                (req->group_by &
-                 (GROUP_EXT | GROUP_DIR | GROUP_NAME_YEAR)) != 0;
+    text_property = aggregate_text_property(req);
     need_modified = req->top != 0 || (req->group_by & GROUP_YEAR) != 0;
-    if (need_path) {
-        if (!fetch_full_path(results, index, &loaded.path,
-                             &path_length, err))
+    if (text_property != EVERYTHING3_INVALID_PROPERTY_ID) {
+        bool name_only = text_property == EVERYTHING3_PROPERTY_ID_NAME;
+        if (!fetch_result_path(results, index, name_only, &loaded.path,
+                               &path_length, err))
             goto failed;
     }
     if (need_modified) {
