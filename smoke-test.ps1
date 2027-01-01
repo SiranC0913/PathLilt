@@ -804,6 +804,33 @@ if ($Live) {
         $encodedRows = @($rows | ForEach-Object { $row = $_; '{0}={1}' -f $row[0], [int]$row[1] }) -join ','
         Assert-True ($encodedRows -ceq 'txt=2,log=1,md=1') "Unexpected group rows: $encodedRows"
 
+        $legacyGroupLimitOneLine = ConvertTo-Json -InputObject @{ query = $baseQuery; intent = 'groups'; group_by = 'extension'; group_limit = 1 } -Compress
+        $legacyGroupLimitOneResponse = Send-WorkerLine -Worker $liveWorker -Line $legacyGroupLimitOneLine
+        $legacyGroupLimitOne = Read-Json -Text $legacyGroupLimitOneResponse -Context 'live groups group_limit 1'
+        Assert-True ($null -eq $legacyGroupLimitOne.PSObject.Properties['error']) "Live groups group_limit 1 returned an error: $legacyGroupLimitOneResponse"
+        Assert-True ($legacyGroupLimitOne.complete -eq $true) 'Live groups group_limit 1 reported an incomplete scan.'
+        Assert-True ([int]$legacyGroupLimitOne.group_count -eq 3) "Live groups group_limit 1 expected 3 groups, got $($legacyGroupLimitOne.group_count)."
+        Assert-True ($legacyGroupLimitOne.groups_truncated -eq $true) 'Live groups group_limit 1 expected groups_truncated=true.'
+        Assert-True ((@($legacyGroupLimitOne.columns) -join ',') -ceq 'extension,files') "Unexpected group_limit 1 columns: $(@($legacyGroupLimitOne.columns) -join ',')"
+        $legacyLimitOneRows = @($legacyGroupLimitOne.rows)
+        Assert-True ($legacyLimitOneRows.Count -eq 1) "Live groups group_limit 1 expected 1 row, got $($legacyLimitOneRows.Count)."
+
+        $legacyGroupLimitFullLine = ConvertTo-Json -InputObject @{ query = $baseQuery; intent = 'groups'; group_by = 'extension'; group_limit = 3 } -Compress
+        $legacyGroupLimitFullResponse = Send-WorkerLine -Worker $liveWorker -Line $legacyGroupLimitFullLine
+        $legacyGroupLimitFull = Read-Json -Text $legacyGroupLimitFullResponse -Context 'live groups group_limit 3'
+        Assert-True ($null -eq $legacyGroupLimitFull.PSObject.Properties['error']) "Live groups group_limit 3 returned an error: $legacyGroupLimitFullResponse"
+        Assert-True ($legacyGroupLimitFull.complete -eq $true) 'Live groups group_limit 3 reported an incomplete scan.'
+        Assert-True ([int]$legacyGroupLimitFull.group_count -eq 3) "Live groups group_limit 3 expected 3 groups, got $($legacyGroupLimitFull.group_count)."
+        Assert-True ($legacyGroupLimitFull.groups_truncated -eq $false) 'Live groups group_limit 3 was unexpectedly truncated.'
+        Assert-True ((@($legacyGroupLimitFull.columns) -join ',') -ceq 'extension,files') "Unexpected group_limit 3 columns: $(@($legacyGroupLimitFull.columns) -join ',')"
+        $legacyFullRows = @($legacyGroupLimitFull.rows)
+        Assert-True ($legacyFullRows.Count -eq 3) "Live groups group_limit 3 expected 3 rows, got $($legacyFullRows.Count)."
+        Assert-True ($legacyGroupLimitFullResponse -ceq $groupResponse) 'Live groups group_limit 3 differed from the complete baseline response.'
+        Assert-True ($legacyGroupLimitOne.complete -eq $legacyGroupLimitFull.complete -and [int]$legacyGroupLimitOne.group_count -eq [int]$legacyGroupLimitFull.group_count) 'Live groups group_limit 1 summary differed from the group_limit 3 baseline.'
+        $limitOneFirstRow = ConvertTo-Json -InputObject $legacyLimitOneRows[0] -Compress -Depth 8
+        $fullFirstRow = ConvertTo-Json -InputObject $legacyFullRows[0] -Compress -Depth 8
+        Assert-True ($limitOneFirstRow -ceq $fullFirstRow) 'Live groups group_limit 1 first row differed from the group_limit 3 baseline.'
+
         $encodedBaseQuery = ConvertTo-Json -InputObject $baseQuery -Compress
         $normalizedLiveCases = @(
             [pscustomobject]@{ Name = 'count'; Canonical = '{"query":' + $encodedBaseQuery + ',"intent":"count"}' }
@@ -1246,6 +1273,48 @@ if ($Live) {
         Assert-ApiError -Text $allMissingFailResponse -ExpectedCode 'OUTPUT_LIMIT' -ExpectedExit 3 -Context 'contract live all missing-year max_bytes'
         $allMissingRecovery = Send-WorkerLine -Worker $contractLiveWorker -Line $allMissingOkLine
         Assert-True ($allMissingRecovery -ceq $allResponse) "Contract worker did not recover after missing-year all OUTPUT_LIMIT: expected $allResponse, got $allMissingRecovery"
+
+        $allYearNoFilterPathsLine = ConvertTo-Json -InputObject @{ result = 'paths'; where = $yearQuery; limit = 50000 } -Compress
+        $allYearNoFilterPathsResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allYearNoFilterPathsLine
+        $allYearNoFilterPathsDoc = Read-Json -Text $allYearNoFilterPathsResponse -Context 'contract live year no-filter full paths'
+        Assert-True ($null -eq $allYearNoFilterPathsDoc.PSObject.Properties['error']) "Contract live year no-filter full paths returned an error: $allYearNoFilterPathsResponse"
+        $allYearNoFilterItems = @($allYearNoFilterPathsDoc)
+        Assert-True ($allYearNoFilterItems.Count -eq 4) "Contract live year no-filter full paths expected 4 items, got $($allYearNoFilterItems.Count)."
+        $expectedYearDirectory = $yearDir + '\'
+        Assert-True (@($allYearNoFilterItems | Where-Object { $_ -ceq $expectedYearDirectory }).Count -eq 1) 'Contract live year no-filter paths did not include the year directory with a trailing backslash.'
+        $yearNoFilterFileItems = @($allYearNoFilterItems | Where-Object { $_ -cne $expectedYearDirectory })
+        Assert-True ($yearNoFilterFileItems.Count -eq 3) "Contract live year no-filter paths expected 3 file entries, got $($yearNoFilterFileItems.Count)."
+        Assert-True (@($yearNoFilterFileItems | Where-Object { $_.EndsWith('\') }).Count -eq 0) 'Contract live year no-filter file entries unexpectedly ended with a backslash.'
+
+        $allYearNoFilterLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $yearQuery; limit = 4 } -Compress
+        $allYearNoFilterResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allYearNoFilterLine
+        Assert-True ($allYearNoFilterResponse -ceq $allYearNoFilterPathsResponse) "Contract live year no-filter all differed from full paths: expected $allYearNoFilterPathsResponse, got $allYearNoFilterResponse"
+        $allYearNoFilterDoc = Read-Json -Text $allYearNoFilterResponse -Context 'contract live year no-filter all'
+        Assert-True (@($allYearNoFilterDoc).Count -eq 4) "Contract live year no-filter all expected 4 items, got $(@($allYearNoFilterDoc).Count)."
+
+        $allYearNoFilterOverLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $yearQuery; limit = 3 } -Compress
+        $allYearNoFilterOverResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $allYearNoFilterOverLine
+        Assert-ApiError -Text $allYearNoFilterOverResponse -ExpectedCode 'RESULT_LIMIT_EXCEEDED' -ExpectedExit 3 -Context 'contract live year no-filter all result limit' -ExpectedMessage 'matched count exceeds limit'
+
+        $zeroHitToken = 'pathliltabsent' + $sampleToken
+        $zeroHitQuery = $scope + 'filename:' + $zeroHitToken
+        $zeroAllLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $zeroHitQuery; limit = 1 } -Compress
+        $zeroAllResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $zeroAllLine
+        Assert-True ($zeroAllResponse -ceq '[]') "Contract live zero-hit all expected raw [], got $zeroAllResponse"
+
+        $unionWhere = @($monthlyQuery, $monthlyQuery, $quarterlyQuery)
+        $unionPathsLine = ConvertTo-Json -InputObject @{ result = 'paths'; where = $unionWhere; limit = 50000 } -Compress
+        $unionPathsResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $unionPathsLine
+        $unionPathsDoc = Read-Json -Text $unionPathsResponse -Context 'contract live union full paths'
+        Assert-True ($null -eq $unionPathsDoc.PSObject.Properties['error']) "Contract live union full paths returned an error: $unionPathsResponse"
+        $unionPathsItems = @($unionPathsDoc)
+        Assert-True ($unionPathsItems.Count -eq 3) "Contract live union full paths expected 3 deduplicated files, got $($unionPathsItems.Count)."
+
+        $unionAllLine = ConvertTo-Json -InputObject @{ result = 'all'; where = $unionWhere; limit = 3 } -Compress
+        $unionAllResponse = Send-WorkerLine -Worker $contractLiveWorker -Line $unionAllLine
+        Assert-True ($unionAllResponse -ceq $unionPathsResponse) "Contract live union all differed from full paths: expected $unionPathsResponse, got $unionAllResponse"
+        $unionAllDoc = Read-Json -Text $unionAllResponse -Context 'contract live union all'
+        Assert-True (@($unionAllDoc).Count -eq 3) "Contract live union all expected 3 deduplicated files, got $(@($unionAllDoc).Count)."
 
         $compareBytes = $script:Utf8.GetByteCount($compareResponse)
         $compareBudgetFailLine = ConvertTo-Json -InputObject @{ result = 'compare'; where = @($baseQuery, $monthlyQuery, $baseQuery); max_bytes = $compareBytes } -Compress
