@@ -416,6 +416,15 @@ static void sift_groups(Group *groups, size_t root, size_t end,
     }
 }
 
+static void drain_groups(Group *groups, size_t count,
+                         const GroupOrder *order)
+{
+    for (size_t end = count - 1; end > 0; --end) {
+        swap_groups(&groups[0], &groups[end]);
+        sift_groups(groups, 0, end - 1, order);
+    }
+}
+
 static void sort_groups(Group *groups, size_t count, const GroupOrder *order)
 {
     size_t start;
@@ -424,10 +433,23 @@ static void sort_groups(Group *groups, size_t count, const GroupOrder *order)
         return;
     for (start = count / 2; start > 0; --start)
         sift_groups(groups, start - 1, count - 1, order);
-    for (size_t end = count - 1; end > 0; --end) {
-        swap_groups(&groups[0], &groups[end]);
-        sift_groups(groups, 0, end - 1, order);
+    drain_groups(groups, count, order);
+}
+
+static void select_groups(Group *groups, size_t count, size_t keep,
+                          const GroupOrder *order)
+{
+    size_t start;
+
+    for (start = keep / 2; start > 0; --start)
+        sift_groups(groups, start - 1, keep - 1, order);
+    for (size_t index = keep; index < count; ++index) {
+        if (compare_groups(order, &groups[index], &groups[0]) < 0) {
+            swap_groups(&groups[index], &groups[0]);
+            sift_groups(groups, 0, keep - 1, order);
+        }
     }
+    drain_groups(groups, keep, order);
 }
 
 static bool add_top(yyjson_mut_doc *doc, yyjson_mut_val *top_array,
@@ -845,13 +867,18 @@ bool aggregate_results(const Request *req, const EVERYTHING3_RESULT_LIST *result
     if (global_top && row_count > 1)
         sort_rows(rows, row_count, &order);
     if (req->group_by != 0) {
+        size_t keep = (size_t)req->group_limit;
+
         if (group_count > 1) {
             GroupOrder group_order = { req->group_by };
 
-            sort_groups(groups, group_count, &group_order);
+            if (keep < group_count && keep <= group_count / 2)
+                select_groups(groups, group_count, keep, &group_order);
+            else
+                sort_groups(groups, group_count, &group_order);
         }
         size_t shown = group_count > req->group_limit
-                     ? (size_t)req->group_limit : group_count;
+                     ? keep : group_count;
 
         for (size_t group = 0; group < shown; ++group) {
             if (groups[group].top_count > 1)
