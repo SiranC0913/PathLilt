@@ -171,7 +171,8 @@ static wchar_t *wide_slice_copy(const wchar_t *text, size_t length)
 }
 
 static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
-                              bool name_only, wchar_t **out,
+                              bool name_only, wchar_t *scratch,
+                              SIZE_T scratch_capacity, wchar_t **out,
                               size_t *out_length, Error *err)
 {
     wchar_t *buffer = NULL;
@@ -186,6 +187,7 @@ static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T ind
         SIZE_T capacity;
         SIZE_T copied;
         wchar_t *grown;
+        wchar_t *target;
 
         if (needed < 2 || needed > (SIZE_T)INT_MAX ||
             needed > SIZE_MAX / sizeof(*buffer) - 1) {
@@ -193,28 +195,33 @@ static bool fetch_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T ind
             return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
         }
         capacity = needed + 1;
-        grown = (wchar_t *)realloc(buffer, (size_t)capacity * sizeof(*buffer));
-        if (grown == NULL) {
-            free(buffer);
-            return row_out_of_memory(err);
+        if (name_only && buffer == NULL && capacity <= scratch_capacity) {
+            target = scratch;
+        } else {
+            grown = (wchar_t *)realloc(buffer, (size_t)capacity * sizeof(*buffer));
+            if (grown == NULL) {
+                free(buffer);
+                return row_out_of_memory(err);
+            }
+            buffer = grown;
+            target = buffer;
         }
-        buffer = grown;
         copied = name_only
-            ? Everything3_GetResultNameW(results, index, buffer, capacity)
-            : Everything3_GetResultFullPathNameW(results, index, buffer, capacity);
+            ? Everything3_GetResultNameW(results, index, target, capacity)
+            : Everything3_GetResultFullPathNameW(results, index, target, capacity);
         if (copied >= capacity)
             continue;
-        if (copied != needed - 1 || buffer[copied] != L'\0')
+        if (copied != needed - 1 || target[copied] != L'\0')
             continue;
-        if (wmemchr(buffer, L'\0', (size_t)copied) != NULL) {
+        if (wmemchr(target, L'\0', (size_t)copied) != NULL) {
             free(buffer);
             return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
         }
-        if (!valid_utf16(buffer, (size_t)copied)) {
+        if (!valid_utf16(target, (size_t)copied)) {
             free(buffer);
             return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path");
         }
-        *out = buffer;
+        *out = target;
         *out_length = (size_t)copied;
         return true;
     }
@@ -264,31 +271,40 @@ static bool derive_directory(const wchar_t *path, size_t length,
     return true;
 }
 
-static bool derive_extension(const wchar_t *path, size_t length,
-                             wchar_t **out, Error *err)
-{
-    size_t base = length;
-    size_t scan = length;
-    size_t dot;
+typedef struct {
+    size_t base;
+    size_t body_end;
+} NameParts;
 
-    while (base != 0 && !is_path_separator(path[base - 1]))
-        --base;
-    while (scan > base && path[scan - 1] != L'.')
+static NameParts locate_name_parts(const wchar_t *path, size_t length, bool name_only)
+{
+    NameParts parts = {0, length};
+    size_t scan = length;
+
+    if (!name_only) {
+        parts.base = length;
+        while (parts.base != 0 && !is_path_separator(path[parts.base - 1]))
+            --parts.base;
+    }
+    while (scan > parts.base && path[scan - 1] != L'.')
         --scan;
-    if (scan == base || path[scan - 1] != L'.') {
+    /* A leading or trailing dot belongs to the file name body. */
+    if (scan > parts.base + 1 && scan < length)
+        parts.body_end = scan - 1;
+    return parts;
+}
+
+static bool derive_extension(const wchar_t *path, size_t length,
+                             NameParts parts, wchar_t **out, Error *err)
+{
+    if (parts.body_end == length) {
         *out = wide_slice_copy(path, 0);
         if (*out == NULL)
             return row_out_of_memory(err);
         return true;
     }
-    dot = scan - 1;
-    if (dot == base || dot + 1 == length) {
-        *out = wide_slice_copy(path, 0);
-        if (*out == NULL)
-            return row_out_of_memory(err);
-        return true;
-    }
-    return lowercase_wide(path + dot + 1, length - dot - 1, out, err);
+    return lowercase_wide(path + parts.body_end + 1, length - parts.body_end - 1,
+                          out, err);
 }
 
 static bool ascii_digit(wchar_t value)
@@ -296,26 +312,12 @@ static bool ascii_digit(wchar_t value)
     return value >= L'0' && value <= L'9';
 }
 
-unsigned derive_name_year(const wchar_t *path, size_t length)
+static unsigned year_from_body(const wchar_t *path, NameParts parts)
 {
-    size_t base = length;
-    size_t body_end = length;
+    size_t base = parts.base;
+    size_t body_end = parts.body_end;
     size_t index;
 
-    while (base != 0 && !is_path_separator(path[base - 1]))
-        --base;
-    while (body_end > base && path[body_end - 1] != L'.')
-        --body_end;
-    if (body_end == base) {
-        body_end = length;
-    } else {
-        size_t dot = body_end - 1;
-
-        if (dot == base || dot + 1 == length)
-            body_end = length;
-        else
-            body_end = dot;
-    }
     for (index = base; index < body_end;) {
         size_t start;
         unsigned year;
@@ -337,6 +339,11 @@ unsigned derive_name_year(const wchar_t *path, size_t length)
             return year;
     }
     return 0;
+}
+
+unsigned derive_name_year(const wchar_t *path, size_t length)
+{
+    return year_from_body(path, locate_name_parts(path, length, false));
 }
 
 static uint64_t known_modified(uint64_t value)
@@ -403,10 +410,13 @@ bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
               SIZE_T index, const Request *req, Error *err)
 {
     AggRow loaded;
+    wchar_t name_buffer[128];
+    wchar_t *text = NULL;
     size_t path_length = 0;
     DWORD text_property;
     bool need_modified;
-    bool filter_name_year;
+    bool need_name_year;
+    bool need_extension;
 
     memset(&loaded, 0, sizeof(loaded));
     loaded.size = UINT64_MAX;
@@ -416,33 +426,40 @@ bool load_row(AggRow *row, const EVERYTHING3_RESULT_LIST *results,
 
     if (!read_size(results, index, &loaded.size, err))
         goto failed;
-    filter_name_year = has_year_filter(req);
+    need_name_year = has_year_filter(req) || (req->group_by & GROUP_NAME_YEAR) != 0;
+    need_extension = (req->group_by & GROUP_EXT) != 0;
     text_property = aggregate_text_property(req);
     need_modified = req->top != 0 || (req->group_by & GROUP_YEAR) != 0;
     if (text_property != EVERYTHING3_INVALID_PROPERTY_ID) {
         bool name_only = text_property == EVERYTHING3_PROPERTY_ID_NAME;
-        if (!fetch_result_path(results, index, name_only, &loaded.path,
-                               &path_length, err))
+        if (!fetch_result_path(results, index, name_only, name_buffer,
+                               sizeof(name_buffer) / sizeof(name_buffer[0]),
+                               &text, &path_length, err))
             goto failed;
+        /* Only owned storage may outlive this call. */
+        if (text != name_buffer)
+            loaded.path = text;
     }
     if (need_modified) {
         if (!read_modified(results, index, &loaded.modified, err))
             goto failed;
     }
     if ((req->group_by & GROUP_DIR) != 0) {
-        if (!derive_directory(loaded.path, path_length,
+        if (!derive_directory(text, path_length,
                               &loaded.directory, err))
             goto failed;
     }
-    if ((req->group_by & GROUP_EXT) != 0) {
-        if (!derive_extension(loaded.path, path_length,
-                              &loaded.extension, err))
+    if (need_extension || need_name_year) {
+        NameParts parts = locate_name_parts(text, path_length,
+                                            text_property == EVERYTHING3_PROPERTY_ID_NAME);
+        if (need_extension && !derive_extension(text, path_length, parts,
+                                                &loaded.extension, err))
             goto failed;
+        if (need_name_year)
+            loaded.name_year = year_from_body(text, parts);
     }
     if ((req->group_by & GROUP_YEAR) != 0)
         loaded.year = local_year(loaded.modified);
-    if (filter_name_year || (req->group_by & GROUP_NAME_YEAR) != 0)
-        loaded.name_year = derive_name_year(loaded.path, path_length);
     if ((req->group_by & GROUP_SIZE) != 0)
         loaded.bucket = size_bucket(loaded.size);
     *row = loaded;
