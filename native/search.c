@@ -114,6 +114,10 @@ static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
     char *utf8;
     int converted;
 
+    /* Already over budget: validated UTF-16 paths of this length encode to
+       at most 3 bytes per unit, so the int conversion size cannot overflow. */
+    if (buf->over_budget && length <= (size_t)(INT_MAX / 3))
+        return true;
     converted = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buf->wide,
                                     (int)length, NULL, 0, NULL, NULL);
     if (converted <= 0)
