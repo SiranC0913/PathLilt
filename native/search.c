@@ -108,6 +108,16 @@ static bool read_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T inde
     return true;
 }
 
+/* Raw path bytes alone can rule out a successful JSON line. Once the budget is
+   reached, flag it so callers stop appending while still validating paths. */
+static bool raw_path_exceeds_budget(PathBuffers *buf, size_t path_size,
+                                    uint32_t max_bytes) {
+    if (!max_bytes) return false;
+    buf->path_bytes += path_size;
+    if (buf->path_bytes >= max_bytes) buf->over_budget = true;
+    return buf->over_budget;
+}
+
 static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
                              PathBuffers *buf, size_t length, uint32_t max_bytes,
                              Error *err) {
@@ -124,15 +134,9 @@ static bool append_utf8_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
     if (converted <= 0)
         return fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path", 7);
     utf8_len = (size_t)converted;
-    /* Raw path bytes alone can rule out a successful JSON line. Continue
-       validating paths so a later SDK or result limit error takes priority. */
-    if (max_bytes) {
-        buf->path_bytes += utf8_len;
-        if (buf->path_bytes >= max_bytes) {
-            buf->over_budget = true;
-            return true;
-        }
-    }
+    /* Continue validating paths so a later SDK or result limit error takes
+       priority over OUTPUT_LIMIT. */
+    if (raw_path_exceeds_budget(buf, utf8_len, max_bytes)) return true;
     if (utf8_len > buf->utf8_cap) {
         utf8 = (char *)realloc(buf->utf8, utf8_len);
         if (!utf8) return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
@@ -171,11 +175,12 @@ static bool ascii_path_bytes_valid(const char *text, size_t length) {
     return true;
 }
 
-/* Sets *handled after appending the item. An inconclusive read leaves the
-   caller to validate the same result through the wide getter. */
+/* A validated ASCII path is handled even if the budget prevents appending it.
+   An inconclusive read leaves validation to the wide getter. */
 static bool try_append_ascii_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
                                   const EVERYTHING3_RESULT_LIST *results,
-                                  SIZE_T index, bool *handled, Error *err) {
+                                  SIZE_T index, PathBuffers *buf,
+                                  uint32_t max_bytes, bool *handled, Error *err) {
     char buffer[ASCII_PATH_MAX + 2];
     SIZE_T needed, copied;
     size_t length;
@@ -197,6 +202,10 @@ static bool try_append_ascii_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
             buffer[length++] = '\\';
         }
     }
+    if (raw_path_exceeds_budget(buf, length, max_bytes)) {
+        *handled = true;
+        return true;
+    }
     if (!yyjson_mut_arr_add_strncpy(doc, items, buffer, length))
         return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
     *handled = true;
@@ -209,9 +218,10 @@ static bool append_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
     size_t length;
     bool handled = false;
 
-    /* Only requests without a byte budget try the ASCII path. */
-    if (max_bytes == 0 &&
-        !try_append_ascii_path(doc, items, results, index, &handled, err))
+    /* Validated 1..511 byte ASCII paths are trusted with or without a budget;
+       anything else falls back to the wide getter below. */
+    if (!try_append_ascii_path(doc, items, results, index, buf, max_bytes,
+                               &handled, err))
         return false;
     if (handled) return true;
     if (!read_result_path(results, index, buf, &length, false, err))
