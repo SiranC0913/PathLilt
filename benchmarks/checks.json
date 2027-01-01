@@ -1,0 +1,81 @@
+{
+  "seed": 20270101,
+  "python": "3.12.12",
+  "binaries": {
+    "A": {
+      "version": "PathLilt 0.9.0",
+      "sha256": "04f1eab11322ad01f894cbfadebea3a1cba831272795db95324478bb3fa23f28"
+    },
+    "B": {
+      "version": "PathLilt 0.10.0-dev",
+      "sha256": "1efbde51606c663c895c097d20dbcab7e50446eacffe0a434b8e815dbf29e6b7"
+    }
+  },
+  "checks": [
+    {
+      "stage": "before",
+      "version": "A",
+      "attempts": 6,
+      "verified_sizes": 1000,
+      "cases": 9
+    },
+    {
+      "stage": "before",
+      "version": "B",
+      "attempts": 3,
+      "verified_sizes": 1000,
+      "cases": 9
+    },
+    {
+      "stage": "after",
+      "version": "A",
+      "attempts": 3,
+      "verified_sizes": 1000,
+      "cases": 9
+    },
+    {
+      "stage": "after",
+      "version": "B",
+      "attempts": 3,
+      "verified_sizes": 1000,
+      "cases": 9
+    }
+  ],
+  "expected_errors": [
+    {
+      "version": "A",
+      "code": "RESULT_LIMIT_EXCEEDED",
+      "ns": 1906500,
+      "bytes": 92,
+      "recovered": true
+    },
+    {
+      "version": "A",
+      "code": "OUTPUT_LIMIT",
+      "ns": 2176900,
+      "bytes": 86,
+      "recovered": true
+    },
+    {
+      "version": "B",
+      "code": "RESULT_LIMIT_EXCEEDED",
+      "ns": 2294700,
+      "bytes": 92,
+      "recovered": true
+    },
+    {
+      "version": "B",
+      "code": "OUTPUT_LIMIT",
+      "ns": 2167700,
+      "bytes": 86,
+      "recovered": true
+    }
+  ],
+  "exact_budget": {
+    "A": 114802,
+    "B": 114802
+  },
+  "ok": true,
+  "root_json_bytes": 78,
+  "sample_failures": 0
+}

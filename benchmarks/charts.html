@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PathLilt · 同机测量</title>
+<style>
+* { box-sizing: border-box }
+body { margin:0; color:#181818; background:#fff; font:400 16px/24px Geist,"Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+main { display:flex; justify-content:center; flex-wrap:wrap; gap:16px; margin:auto; max-width:800px }
+article { width:392px; max-width:100%; padding:24px; background:#fff }
+header { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:20px; gap:8px }
+h2 { font:600 18px/28px Geist,"Microsoft YaHei",sans-serif; margin:0 }
+small,.axis { font-size:14px; color:#6a6a6a }
+.row,.axis { display:grid; grid-template-columns:100px 1fr 76px; gap:12px; align-items:center; height:40px }
+#times .row,#times .axis { grid-template-columns:80px 1fr 96px }
+.axis { height:24px; margin-top:8px }
+.ticks,.track { position:relative; height:24px }
+.ticks span { position:absolute; transform:translateX(-50%); white-space:nowrap }
+.track { border-top:1px solid #dedede; height:0 }
+.tick { background:#cecece; width:1px; height:8px; position:absolute; top:-4px }
+i { display:block; position:absolute; top:-4px; height:8px; border-radius:8px; background:#216f70 }
+.dot { width:12px; height:12px; top:-6px; transform:translateX(-50%); z-index:1 }
+b { text-align:right; font-weight:500; white-space:nowrap }
+h3 { height:40px; display:flex; align-items:center; font-weight:500; font-size:16px; margin:0; color:#216f70 }
+#times i { min-width:1px }
+@media(max-width:383px) {
+  article { padding:16px }
+  .row,.axis { grid-template-columns:88px 1fr 64px; gap:8px; font-size:14px }
+  #times .row,#times .axis { grid-template-columns:76px 1fr 84px }
+}
+@media(max-width:335px) {
+  header { flex-wrap:wrap; gap:4px; margin-bottom:12px }
+  small { width:100% }
+  .ticks span:nth-child(2),.ticks span:nth-child(3) { display:none }
+}
+</style>
+</head>
+<body>
+<main>
+  <article id="bytes" aria-label="每次查询的响应字节数">
+    <header><h2>单次响应大小</h2><small>字节 · 对数刻度</small></header>
+  </article>
+  <article id="times" aria-label="九种查询各自中位数的最小值至最大值">
+    <header><h2>9 种查询的耗时中位数</h2><small>毫秒 · 范围</small></header>
+  </article>
+</main>
+<script id="values" type="application/json">{"bytes":{"miss":2,"count":5,"page":5846,"all":114802,"stats":86,"group":147,"year":4,"top":1178,"compare":171},"max":24,"fresh":{"0.9.0":[17.16715,20.03015],"0.10.0-dev":[16.69995,20.206]},"resident":{"0.9.0":[1.307,3.52],"0.10.0-dev":[1.3151,3.54925]}}</script>
+<script>
+const data = JSON.parse(document.querySelector('#values').textContent)
+function add(parent, tag, text = '', className = '') {
+  const el = document.createElement(tag)
+  el.textContent = text
+  el.className = className
+  parent.append(el)
+  return el
+}
+function row(panel, label, value, start, end) {
+  const line = add(panel, 'div', '', 'row')
+  add(line, 'span', label)
+  const track = add(line, 'div', '', 'track')
+  for (let j = 0; j < 4; ++j) add(track, 'span', '', 'tick').style.left = (100 * j / 3) + '%'
+  const mark = add(track, 'i', '', end === undefined ? 'dot' : '')
+  mark.style.left = start + '%'
+  if (end !== undefined) mark.style.width = (end - start) + '%'
+  add(line, 'b', value)
+}
+function ticks(panel, labels) {
+  const line = add(panel, 'div', '', 'axis')
+  add(line, 'span')
+  const track = add(line, 'div', '', 'ticks')
+  labels.forEach((label, i) => add(track, 'span', label).style.left = (100 * i / (labels.length - 1)) + '%')
+}
+const bytesPanel = document.querySelector('#bytes')
+const timesPanel = document.querySelector('#times')
+for (const [key, label] of Object.entries({count:'仅计数', stats:'数量与大小', group:'按扩展名分组', top:'最大 10 项', page:'首批 50 项', all:'全部路径'})) {
+  const n = data.bytes[key]
+  row(bytesPanel, label, n.toLocaleString('en-US'), Math.log10(n) / 6 * 100)
+}
+ticks(bytesPanel, ['1','100','1 万','100 万'])
+for (const [key, label] of [['fresh','每次启动进程'], ['resident','复用常驻进程']]) {
+  add(timesPanel,'h3',label)
+  for (const [v, range] of Object.entries(data[key])) {
+    const [lo, hi] = range
+    row(timesPanel, v, lo.toFixed(2) + '–' + hi.toFixed(2), 100 * lo / data.max, 100 * hi / data.max)
+  }
+}
+ticks(timesPanel, Array.from({length:4}, (_,i) => (data.max * i / 3).toFixed()))
+</script>
+</body>
+</html>

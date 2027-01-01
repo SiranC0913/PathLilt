@@ -1,0 +1,13 @@
+{
+  "checks": {
+    "doctor_missing_instance": "PASS",
+    "index": "PASS",
+    "fields_cli": "PASS",
+    "fields_contract": "PASS",
+    "powershell_objects": "PASS"
+  },
+  "doctor_live": "SKIPPED_UNSCOPED",
+  "version": "PathLilt 0.10.0-dev",
+  "sha256": "1efbde51606c663c895c097d20dbcab7e50446eacffe0a434b8e815dbf29e6b7",
+  "ok": true
+}
