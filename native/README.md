@@ -71,7 +71,7 @@ PathLilt 是面向 Windows x64 的 C17 原生实现，只支持当前正在运�
 
 - 未带年份字段时：`count`、`paths`、`page` 直接计数或分页全部命中。`total`、`top` 与分组结果仍是聚合语义：一次按 Path 升序最多取 `scan_limit` 项，`matched`、`scanned` 均含目录，仅 `matched==scanned` 时 `complete=true`；`complete=false` 时汇总、分组和排名都只描述已取回子集，且 `matched`、`scanned` 只在这种情况下出现。`group_count` 是扫描范围内全部不同组数；`groups_truncated` 只说明 `rows` 被 50 行默认上限截断，与 `complete` 无关；`paths` 短于 `n` 不表示扫描不完整。
 - 带年份字段时：先完整取回含目录的候选并本地过滤；候选总数超过 `scan_limit` 直接返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`），不输出任何部分结果；未超限时过滤后的集合完整，`complete=true`，目录永不命中，统计、分组与排名只描述过滤后的文件。
-- 从 `0.8.0-dev` 起，可用 `all` 在一次检索中取得完整清单。无年份条件时，`limit` 计入目录。有年份条件时先按 `scan_limit` 检查全部候选（含目录），`limit` 只计过滤后命中的文件。多次请求间索引仍可能变化。0.7.0 可使用 `page` 核对清单。
+- 从 `0.8.0` 起，可用 `all` 在一次检索中取得完整清单。无年份条件时，`limit` 计入目录。有年份条件时先按 `scan_limit` 检查全部候选（含目录），`limit` 只计过滤后命中的文件。多次请求间索引仍可能变化。0.7.0 可使用 `page` 核对清单。
 - 能力边界同旧入口：仅 Windows x64 + 运行中的 Everything 1.5 指定实例、只读取该实例当前索引、不递归磁盘、不搜内容、无快照。分组显示行数无法在契约入口调整（固定 50），`top` 最多 50 条，单页 `limit` 最多 50000，`scan_limit` 最高 250000；需要更多分组行时可通过旧入口设置 group_limit（至多 1000），仍有截断时须说明。
 
 ### 错误
