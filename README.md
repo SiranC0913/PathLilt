@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <strong>在 Windows 上用 Everything 查文件，直接得到脚本和智能体能用的 JSON。</strong>
+  <strong>让智能体用 Everything 找文件、算大小、排顺序。</strong>
 </p>
 
 <p align="center">
@@ -16,35 +16,29 @@
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
-PathLilt 只读本机 Everything 索引。你可以找出最近修改的 5 份报告，按年份汇总文件大小，或比较两组目录。它适合让脚本和智能体按需取回结果。查正文、找未索引文件或保留某一时刻的目录快照，需要另外的工具。
+你问智能体：“帮我找一下这份数学试卷。”知道文件名，用手边的搜索工具就行。
+
+换个问法：“这个文件夹里，PDF、Word 文档和文本文件各有多少份，各占多大空间？”这时还得读大小、分组、相加。**Everything 负责找，PathLilt 把这几步一起做完。** 这次测了 480 个文件，智能体只要读 3 行统计结果。
+
+## 同一道题，换四种找法
+
+同一个 Pi 智能体，每题每种找法各试 4 次。图里是从启动到交卷的 token 和耗时中位数。“写 JS”指智能体额外写了处理代码的场次。每张图内，绿条比 token，灰条比时间。
+
+<p align="center">
+  <img src="assets/agent-lookup.png" width="392" alt="找一份指定试卷。PathLilt 4,408.5 token，5.68 秒，答对 4/4，写 JS 4/4。Everything ES 1,724.5 token，5.56 秒，答对 4/4，写 JS 2/4。rg 1,478.5 token，5.62 秒，答对 4/4，写 JS 3/4。Pi find 1,666 token，5.69 秒，答对 4/4，写 JS 1/4。">
+  <img src="assets/agent-sizes.png" width="392" alt="按格式算份数和总大小。PathLilt 4,370 token，5.65 秒，答对 4/4，写 JS 1/4。Everything ES 12,672 token，15.66 秒，答对 4/4，写 JS 4/4。rg 2,101 token，7.00 秒，答对 4/4，写 JS 4/4。Pi find 2,153.5 token，6.76 秒，答对 4/4，写 JS 4/4。">
+</p>
+
+**经常要分组、合计或每组挑前几份，值得用 PathLilt。** 这道汇总题里，它 4 次都只调用一次，3 次不用另写代码。每次新开会话都要读技能说明，rg 和 Pi find 用的 token 反而更少。查正文或未索引文件，PathLilt 帮不上忙。
+
+[五道题的结果](benchmarks/agents/results.md) · [固定命令对照](benchmarks/agents/README.md) · [逐场答卷](benchmarks/agents/trials.jsonl) · [实验方法与局限](benchmarks/agents/method.md) · [两版程序耗时](benchmarks/README.md)
+
+## 快速开始
 
 **运行条件**　Windows x64 和已启动、已建立索引的 Everything 1.5。下文示例使用 PowerShell 7。预编译程序无需安装 Python、Node.js 或编译器。
 
 > [!NOTE]
 > **正式版 v0.9.0** 可直接下载，支持下文前三个查询示例。**主分支 0.10.0-dev** 另有字段选择、创建时间、连接诊断和 PowerShell 对象管道。`--worker --contract` 在 v0.9.0 中为实验接口，在主分支中已稳定。
-
-## 查 1,000 个文件，需要取回多少数据？
-
-只问“有多少份”时，两版都只返回 **5 字节**（`1000` 加换行）。要逐份打开文件，就需要路径。本次取回全部路径是 **114,802 字节**。两种结果能回答的问题不同，路径越长，清单也越大。
-
-<p align="center">
-  <img src="assets/benchmark-bytes.png" width="392" alt="同一批文件，计数 5 字节，数量与大小 86，按扩展名分组 147，最大 10 项 1,178，前 50 项 5,846，全部路径 114,802。横轴为对数刻度。">
-  <img src="assets/benchmark-times.png" width="392" alt="9 项查询各自中位数的范围，单位毫秒。新进程下正式版 17.17 至 20.03，开发版 16.70 至 20.21。常驻下正式版 1.31 至 3.52，开发版 1.32 至 3.55。">
-</p>
-
-| 你要做什么 | 建议 | 要留意什么 |
-| --- | --- | --- |
-| 统计份数、总大小或各格式的数量 | 用 `count`、`total` 或分组 | 看汇总是否完整、是否有未知大小或分组截断 |
-| 找几个候选文件，或核对完整清单 | 取前几项用 `top`，能一次取齐用 `all` | 分页期间索引可能变化，超限也不代表零命中 |
-| 在同一脚本里连续查询 | 复用一个 Worker | 单次查询仍要付出启动开销 |
-
-**版本怎么选？** 常用查询用正式版即可。需要指定返回字段或 PowerShell 对象时再考虑开发版。两版在 9 项相同请求上的响应字节数一致。交换先后顺序后，18 组对照中有 16 组的快慢方向反转，无法据此判断哪版普遍更快。
-
-本次在一台 Windows 电脑上串行查询已索引的合成文件。耗时图展示 9 项查询各自中位数的最小值到最大值。2,340 次正式请求均通过结果校验，另有 90 次预热。未比较其他搜索工具，也未测冷缓存或模型成本。
-
-[查看方法、逐项耗时与 p95](benchmarks/README.md) · [逐次记录](benchmarks/samples.csv) · [汇总表](benchmarks/summary.csv) · [HTML 图表源码](benchmarks/charts.html)
-
-## 快速开始
 
 从 [v0.9.0 发布页](https://github.com/SiranC0913/PathLilt/releases/tag/v0.9.0) 下载 [Windows x64 技能包](https://github.com/SiranC0913/PathLilt/releases/download/v0.9.0/PathLilt-0.9.0-skill-win-x64.zip) 和 [SHA-256 校验文件](https://github.com/SiranC0913/PathLilt/releases/download/v0.9.0/PathLilt-0.9.0-SHA256SUMS.txt)，放在同一目录。在该目录运行以下命令。
 

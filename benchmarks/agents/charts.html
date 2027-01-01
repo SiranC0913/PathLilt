@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同一位智能体，四种找法 · PathLilt</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#fff; color:#181818; font:400 16px/24px Geist,"Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+main { max-width:800px; margin:auto; display:flex; flex-wrap:wrap; gap:16px; justify-content:center }
+article { flex:0 1 392px; padding:24px; min-width:0 }
+h2 { margin:0 0 20px; font:600 18px/28px Geist,"Microsoft YaHei",sans-serif }
+.row + .row { margin-top:20px }
+header { display:flex; justify-content:space-between; align-items:baseline; white-space:nowrap }
+strong { font-weight:600 }
+small { color:#6a6a6a; font-size:14px }
+small + small { margin-left:12px }
+.metrics { margin-top:4px; display:grid; grid-template-columns:1fr 1fr; gap:24px }
+.value { display:flex; gap:4px; align-items:baseline }
+.track { margin-top:4px; height:4px; background:#eee; border-radius:8px; overflow:hidden }
+.fill { height:100%; background:#236b60; border-radius:8px }
+.time .fill { background:#777 }
+@media(max-width:360px) {
+ article { padding:16px }
+ .metrics { gap:16px }
+ small + small { margin-left:8px }
+}
+</style>
+</head>
+<body>
+<main></main>
+<script id="values" type="application/json">[{"task":"lookup","arm":"pathlilt","tokens":4408.5,"ms":5681.5,"correct":4,"with_js":4},{"task":"lookup","arm":"es","tokens":1724.5,"ms":5559,"correct":4,"with_js":2},{"task":"lookup","arm":"rg","tokens":1478.5,"ms":5620.5,"correct":4,"with_js":3},{"task":"lookup","arm":"find","tokens":1666,"ms":5694,"correct":4,"with_js":1},{"task":"count","arm":"pathlilt","tokens":4180,"ms":6250.5,"correct":4,"with_js":1},{"task":"count","arm":"es","tokens":6504.5,"ms":10121,"correct":4,"with_js":3},{"task":"count","arm":"rg","tokens":1518.5,"ms":5399,"correct":4,"with_js":4},{"task":"count","arm":"find","tokens":1899,"ms":5936.5,"correct":4,"with_js":4},{"task":"sizes","arm":"pathlilt","tokens":4370,"ms":5649,"correct":4,"with_js":1},{"task":"sizes","arm":"es","tokens":12672,"ms":15657,"correct":4,"with_js":4},{"task":"sizes","arm":"rg","tokens":2101,"ms":6995.5,"correct":4,"with_js":4},{"task":"sizes","arm":"find","tokens":2153.5,"ms":6761,"correct":4,"with_js":4},{"task":"largest","arm":"pathlilt","tokens":4791,"ms":5944,"correct":4,"with_js":1},{"task":"largest","arm":"es","tokens":21119.5,"ms":21382.5,"correct":4,"with_js":4},{"task":"largest","arm":"rg","tokens":2309,"ms":6705.5,"correct":4,"with_js":4},{"task":"largest","arm":"find","tokens":2602,"ms":7112.5,"correct":4,"with_js":4},{"task":"year","arm":"pathlilt","tokens":4234,"ms":5474.5,"correct":4,"with_js":1},{"task":"year","arm":"es","tokens":14229,"ms":23082,"correct":4,"with_js":4},{"task":"year","arm":"rg","tokens":2223,"ms":7538.5,"correct":2,"with_js":4},{"task":"year","arm":"find","tokens":11876,"ms":13562,"correct":4,"with_js":4}]</script>
+<script>
+const data = JSON.parse(document.querySelector('#values').textContent)
+const tasks = {lookup:'找一份指定试卷',sizes:'按格式算份数和总大小',count:'数一数有多少份 PDF',largest:'每个目录找最大的两份',year:'按文件名里的首个年份计数'}
+const names = {pathlilt:'PathLilt', es:'Everything ES', rg:'rg', find:'Pi find'}
+function add(parent,tag,text,cls) {
+  const el = document.createElement(tag)
+  if (cls) el.className = cls
+  if (text !== undefined) el.textContent = text
+  parent.append(el)
+  return el
+}
+for (const [key,title] of Object.entries(tasks)) {
+  const group = data.filter(r=>r.task===key)
+  const panel = add(document.querySelector('main'),'article')
+  panel.id=key
+  add(panel,'h2',title)
+  for (const r of group) {
+    const row=add(panel,'section',undefined,'row')
+    const head=add(row,'header')
+    add(head,'strong',names[r.arm])
+    const marks=add(head,'div')
+    add(marks,'small','答对 '+r.correct+'/4')
+    add(marks,'small','写 JS '+r.with_js+'/4')
+    const metrics=add(row,'div',undefined,'metrics')
+    for (const k of ['tokens','ms']) {
+      const cell=add(metrics,'div',undefined,k==='ms'?'time':'tokens')
+      const val=add(cell,'div',undefined,'value')
+      add(val,'span',k==='ms'?(r.ms/1000).toFixed(2):r.tokens.toLocaleString('en-US'))
+      add(val,'small',k==='ms'?'秒':'token')
+      const track=add(cell,'div',undefined,'track')
+      const bar=add(track,'div',undefined,'fill')
+      bar.style.width=(100*r[k]/Math.max(...group.map(x=>x[k])))+'%'
+    }
+  }
+}
+</script>
+</body>
+</html>
