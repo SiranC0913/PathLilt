@@ -1,5 +1,6 @@
 #include "aggregate.h"
 
+#include <emmintrin.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,12 +171,42 @@ static wchar_t *wide_slice_copy(const wchar_t *text, size_t length)
     return copy;
 }
 
-bool validate_result_text(const wchar_t *text, size_t length, Error *err)
+static bool validate_result_text_scalar(const wchar_t *text, size_t length,
+                                        Error *err)
 {
     if (wmemchr(text, L'\0', length) != NULL)
         return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid result path");
     if (!valid_utf16(text, length))
         return row_fail(err, "EVERYTHING_IPC_ERROR", "invalid UTF-16 result path");
+    return true;
+}
+
+bool validate_result_text(const wchar_t *text, size_t length, Error *err)
+{
+    size_t index = 0;
+
+    /* All UTF-16 surrogates have the same upper five bits (D800..DFFF).
+       Fall back at the start of the block so pairs may span two blocks. */
+    while (length - index >= 8) {
+        __m128i block = _mm_loadu_si128((const __m128i *)(text + index));
+        __m128i zero = _mm_cmpeq_epi16(block, _mm_setzero_si128());
+        __m128i prefix = _mm_srli_epi16(block, 11);
+        __m128i surrogate = _mm_cmpeq_epi16(prefix, _mm_set1_epi16(0xD800 >> 11));
+        __m128i special = _mm_or_si128(zero, surrogate);
+
+        if (_mm_movemask_epi8(special) != 0)
+            return validate_result_text_scalar(text + index,
+                                               length - index, err);
+        index += 8;
+    }
+    while (index < length) {
+        uint32_t unit = (uint16_t)text[index];
+
+        if (unit == 0 || (unit >= 0xD800u && unit <= 0xDFFFu))
+            return validate_result_text_scalar(text + index,
+                                               length - index, err);
+        ++index;
+    }
     return true;
 }
 
