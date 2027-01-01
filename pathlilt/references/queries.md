@@ -23,6 +23,20 @@
 - **分页策略**：逐页发 `page`（`limit` 取 `1..50000`，默认 50），首请求 `offset=0`，之后把 `next_offset` 作为下一次 `offset` 直到 `has_more=false`；总数直接看同一响应的 `matched`，不要额外发 `count` 或改用 `paths` 自行统计。只需一页路径且不需要 `matched` 时用 `paths`。逐页核对偏移、唯一条数与总数。出现断页、重复或总数变化时，从头重查一次，仍异常须报告结果不完整。即使总数相同且路径无重复，索引也可能在翻页时发生等量替换。判空可用 `count` 为 `0`，或 `offset=0` 的 `paths`/`page` 返回空；`offset>0` 的空页只说明越页。
 - **年份与错误**：四个年份字段仍四选至多一、只命中文件，候选按 `scan_limit` fail closed，超过返回 `SCAN_LIMIT_EXCEEDED`（`error.exit=3`）且无部分结果。请求非法先返回 `INVALID_ARGUMENT`（`error.exit=3`），即使实例不可用；合法请求才连接 Everything，实例不可用返回 `EVERYTHING_NOT_RUNNING`（`error.exit=8`）；成功响应超过 `max_bytes` 返回 `OUTPUT_LIMIT`（`error.exit=3`）。每行出错后继续处理后续行。
 
+### 小型清单的完整性核对
+
+例如第一次取到 4 个文件，总数为 13。下一页请求前，首批中的一个文件被另一个同位置的文件替换。最终仍可能拿到 13 条互不重复的路径，却保留了已删除的文件。
+
+只在确实需要核对完整清单、允许一次返回全部路径并且预算足够时，使用相同的 `where` 和年份条件重新请求第 0 页。将 `limit` 设为上次的 `matched`（至少 1，至多 50000）。例如原查询为全部 PDF、原总数为 13 时，核对请求可以写成
+
+~~~json
+{"result":"page","where":"file: ext:pdf","offset":0,"limit":13,"max_bytes":16384}
+~~~
+
+先确认响应成功、`has_more=false`、`next_offset=null`，且 `returned`、`matched`、当前数组长度与原总数一致。再逐项比较完整路径和顺序。任一不符都应舍弃原清单，最多从头重查一次。即使两次结果一致，也只能说明两次观测相符。
+
+若页长约束、总条数或输出预算不允许单次读全，请说明无法完成这项核对。`OUTPUT_LIMIT` 和 `SCAN_LIMIT_EXCEEDED` 都不能作为空集证据。空集需要首请求成功且 `offset=0`、`matched=returned=0`、`items=[]`。
+
 ```powershell
 $requests = @'
 {"result":"count","where":"file: \"D:\\Docs\\\" ext:pdf"}
