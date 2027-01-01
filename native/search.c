@@ -66,9 +66,13 @@ static bool ensure_client(const wchar_t *instance, Error *err) {
     return true;
 }
 
+/* name_only requests just the file name; folders are skipped by the caller. */
 static bool read_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T index,
-                             PathBuffers *buf, size_t *out_length, Error *err) {
-    SIZE_T needed = Everything3_GetResultFullPathNameW(results, index, NULL, 0);
+                             PathBuffers *buf, size_t *out_length, bool name_only,
+                             Error *err) {
+    SIZE_T needed = name_only
+        ? Everything3_GetResultNameW(results, index, NULL, 0)
+        : Everything3_GetResultFullPathNameW(results, index, NULL, 0);
     SIZE_T length, wide_cap;
     wchar_t *wide;
 
@@ -80,10 +84,12 @@ static bool read_result_path(const EVERYTHING3_RESULT_LIST *results, SIZE_T inde
         if (!wide) return fail(err, "OUT_OF_MEMORY", "Out of memory", 7);
         buf->wide = wide; buf->wide_cap = wide_cap;
     }
-    length = Everything3_GetResultFullPathNameW(results, index, buf->wide, needed);
+    length = name_only
+        ? Everything3_GetResultNameW(results, index, buf->wide, needed)
+        : Everything3_GetResultFullPathNameW(results, index, buf->wide, needed);
     if (!length || length >= needed || buf->wide[length] != L'\0')
         return fail(err, "EVERYTHING_IPC_ERROR", "invalid result path", 7);
-    if (Everything3_IsFolderResult(results, index)) {
+    if (!name_only && Everything3_IsFolderResult(results, index)) {
         if (buf->wide[length - 1] == L'/') {
             buf->wide[length - 1] = L'\\';
         } else if (buf->wide[length - 1] != L'\\') {
@@ -136,7 +142,7 @@ static bool append_path(yyjson_mut_doc *doc, yyjson_mut_val *items,
                         PathBuffers *buf, uint32_t max_bytes, Error *err) {
     size_t length;
 
-    if (!read_result_path(results, index, buf, &length, err))
+    if (!read_result_path(results, index, buf, &length, false, err))
         return false;
     return append_utf8_path(doc, items, buf, length, max_bytes, err);
 }
@@ -172,7 +178,7 @@ bool run_query(const Request *req, const wchar_t *instance,
     yyjson_mut_val *items = NULL, *root = NULL;
     PathBuffers buf = {0};
     SIZE_T total, viewport, take, wanted_offset, index;
-    bool retried = false, need_path, need_modified, name_year_filter;
+    bool retried = false, need_path, need_modified, name_year_filter, name_only;
 
     if (!req || !req->query || !doc ||
         (!req->aggregate && req->count_only &&
@@ -206,6 +212,7 @@ bool run_query(const Request *req, const wchar_t *instance,
         api_fail(err, Everything3_GetLastError());
         goto done;
     }
+    name_only = !req->aggregate && req->count_only && name_year_filter;
     if (req->aggregate) {
         need_path = name_year_filter || req->top > 0 ||
                     (req->group_by & (GROUP_EXT | GROUP_DIR | GROUP_NAME_YEAR)) != 0;
@@ -224,8 +231,10 @@ bool run_query(const Request *req, const wchar_t *instance,
     } else {
         need_path = name_year_filter || !req->count_only;
         if (!Everything3_AddSearchSort(state, req->sort, req->descending ? FALSE : TRUE) ||
-            (need_path &&
-             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_FULL_PATH))) {
+            (need_path && !name_only &&
+             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_FULL_PATH)) ||
+            (name_only &&
+             !Everything3_AddSearchPropertyRequest(state, EVERYTHING3_PROPERTY_ID_NAME))) {
             api_fail(err, Everything3_GetLastError());
             goto done;
         }
@@ -316,7 +325,7 @@ bool run_query(const Request *req, const wchar_t *instance,
 
             if (Everything3_IsFolderResult(results, index))
                 continue;
-            if (!read_result_path(results, index, &buf, &path_length, err))
+            if (!read_result_path(results, index, &buf, &path_length, name_only, err))
                 goto done;
             year = derive_name_year(buf.wide, path_length);
             match = matches_year(req, year);
