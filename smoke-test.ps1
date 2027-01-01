@@ -587,14 +587,14 @@ try {
         [pscustomobject]@{ Name = 'n with total'; Line = '{"result":"total","where":"x","n":1}' }
         [pscustomobject]@{ Name = 'top missing n'; Line = '{"result":"top","where":"x"}' }
         [pscustomobject]@{ Name = 'top n zero'; Line = '{"result":"top","where":"x","n":0}' }
-        [pscustomobject]@{ Name = 'top n above max'; Line = '{"result":"top","where":"x","n":51}' }
+        [pscustomobject]@{ Name = 'top n above max'; Line = '{"result":"top","where":"x","n":51}'; ExpectedMessage = 'n must be an integer from 1 to 50. For unranked paths use result=all with an explicit limit or result=page for pagination.' }
         [pscustomobject]@{ Name = 'top n float'; Line = '{"result":"top","where":"x","n":1.5}' }
         [pscustomobject]@{ Name = 'top n boolean'; Line = '{"result":"top","where":"x","n":true}' }
         [pscustomobject]@{ Name = 'order with count'; Line = '{"result":"count","where":"x","order":"latest"}' }
         [pscustomobject]@{ Name = 'order non-string'; Line = '{"result":"top","where":"x","n":1,"order":1}' }
         [pscustomobject]@{ Name = 'order unsupported value'; Line = '{"result":"top","where":"x","n":1,"order":"newest"}' }
-        [pscustomobject]@{ Name = 'limit with count'; Line = '{"result":"count","where":"x","limit":1}' }
-        [pscustomobject]@{ Name = 'offset with total'; Line = '{"result":"total","where":"x","offset":0}' }
+        [pscustomobject]@{ Name = 'limit with count'; Line = '{"result":"count","where":"x","limit":1}'; ExpectedMessage = 'limit is only allowed for paths, page, or all' }
+        [pscustomobject]@{ Name = 'offset with total'; Line = '{"result":"total","where":"x","offset":0}'; ExpectedMessage = 'offset is only allowed for paths or page' }
         [pscustomobject]@{ Name = 'limit zero'; Line = '{"result":"paths","where":"x","limit":0}' }
         [pscustomobject]@{ Name = 'offset non-integer'; Line = '{"result":"paths","where":"x","offset":"0"}' }
         [pscustomobject]@{ Name = 'offset plus limit overflow'; Line = '{"result":"paths","where":"x","limit":1,"offset":2147483647}' }
@@ -641,7 +641,11 @@ try {
     )
     foreach ($case in $invalidContractRequests) {
         $response = Send-WorkerLine -Worker $contractOfflineWorker -Line $case.Line
-        Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "contract worker $($case.Name)"
+        $expected = @{}
+        if ($case.PSObject.Properties['ExpectedMessage']) {
+            $expected.ExpectedMessage = $case.ExpectedMessage
+        }
+        Assert-ApiError -Text $response -ExpectedCode 'INVALID_ARGUMENT' -ExpectedExit 3 -Context "contract worker $($case.Name)" @expected
     }
 
     $validContractRequests = @(
