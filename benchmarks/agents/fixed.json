@@ -1,0 +1,173 @@
+{
+  "stable": {
+    "sha256": "04f1eab11322ad01f894cbfadebea3a1cba831272795db95324478bb3fa23f28",
+    "count": {
+      "value": 160,
+      "chars": 0,
+      "stats": 0,
+      "raw": 3,
+      "help": false,
+      "ok": true
+    },
+    "sizes": {
+      "value": {
+        "docx": [
+          160,
+          444197
+        ],
+        "pdf": [
+          160,
+          442723
+        ],
+        "txt": [
+          160,
+          446606
+        ]
+      },
+      "chars": 0,
+      "stats": 0,
+      "raw": 197,
+      "help": false,
+      "ok": true
+    }
+  },
+  "dev": {
+    "sha256": "1efbde51606c663c895c097d20dbcab7e50446eacffe0a434b8e815dbf29e6b7",
+    "count": {
+      "value": 160,
+      "chars": 0,
+      "stats": 0,
+      "raw": 3,
+      "help": false,
+      "ok": true
+    },
+    "sizes": {
+      "value": {
+        "docx": [
+          160,
+          444197
+        ],
+        "pdf": [
+          160,
+          442723
+        ],
+        "txt": [
+          160,
+          446606
+        ]
+      },
+      "chars": 0,
+      "stats": 0,
+      "raw": 197,
+      "help": false,
+      "ok": true
+    }
+  },
+  "es": {
+    "count": {
+      "value": 160,
+      "chars": 0,
+      "stats": 0,
+      "raw": 3,
+      "help": false,
+      "ok": true
+    },
+    "sizes": {
+      "value": {
+        "pdf": [
+          160,
+          442723
+        ],
+        "txt": [
+          160,
+          446606
+        ],
+        "docx": [
+          160,
+          444197
+        ]
+      },
+      "chars": 185,
+      "stats": 0,
+      "raw": 31202,
+      "help": false,
+      "ok": true
+    },
+    "known": {
+      "docx": [
+        160,
+        444197
+      ],
+      "pdf": [
+        160,
+        442723
+      ],
+      "txt": [
+        160,
+        446606
+      ]
+    }
+  },
+  "rg": {
+    "count": {
+      "value": 160,
+      "chars": 19,
+      "stats": 0,
+      "raw": 5735,
+      "help": false,
+      "ok": true
+    },
+    "sizes": {
+      "value": {
+        "txt": [
+          160,
+          446606
+        ],
+        "pdf": [
+          160,
+          442723
+        ],
+        "docx": [
+          160,
+          444197
+        ]
+      },
+      "chars": 166,
+      "stats": 480,
+      "raw": 17363,
+      "help": false,
+      "ok": true
+    }
+  },
+  "find": {
+    "count": {
+      "value": 160,
+      "chars": 19,
+      "stats": 0,
+      "raw": 5735,
+      "help": false,
+      "ok": true
+    },
+    "sizes": {
+      "value": {
+        "pdf": [
+          160,
+          442723
+        ],
+        "txt": [
+          160,
+          446606
+        ],
+        "docx": [
+          160,
+          444197
+        ]
+      },
+      "chars": 166,
+      "stats": 480,
+      "raw": 17363,
+      "help": false,
+      "ok": true
+    }
+  }
+}

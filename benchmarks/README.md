@@ -1,4 +1,10 @@
-# PathLilt 两版配对基准
+# PathLilt 实测
+
+**让智能体找文件，装这个 Skill 有什么用？** 看[四种找法的对照](agents/README.md)。同一个模型完成 5 道题，比较 PathLilt、Everything 官方命令行、rg 和 Pi find 的答对次数、整场 token、等候时间和额外处理。[直接看逐题结果](agents/results.md)。
+
+**脚本里的一次查询要多久？** 看下面的版本对照。这里计的是程序往返的毫秒数，不包括模型思考。
+
+## 两版配对基准
 
 **A** 为[稳定版 v0.9.0](https://github.com/SiranC0913/PathLilt/releases/tag/v0.9.0)，**B** 为开发版 [0.10.0-dev · 8edbac6](https://github.com/SiranC0913/PathLilt/tree/8edbac645d6d368c02e506c6da0a580cbe6cf68f)。同一台电脑、同一 Everything 实例、同一路径，通过 `--worker --contract` 向两版串行发送相同请求。
 
@@ -84,7 +90,12 @@ python features.py $package $parent (Join-Path $out 'features.json')
 
 核对新报告中的 `ok`、程序版本和 SHA-256，以及汇总表中的失败数和有效配对数。若测量失败，先查看 `checks.json` 中的错误，再用新的输出目录重跑。
 
-## 重绘 README 图表
+## 两版查询图表
+
+<p align="center">
+  <img src="../assets/benchmark-bytes.png" width="392" alt="1,000 个文件，计数 5 字节，按格式分组 147 字节，全量路径 114,802 字节。">
+  <img src="../assets/benchmark-times.png" width="392" alt="两版新进程的查询中位数在 16.70 至 20.21 毫秒之间，常驻时在 1.31 至 3.55 毫秒之间。">
+</p>
 
 下载仓库后可以直接打开 [charts.html](charts.html)。图中已嵌入本次数据，无需联网。响应大小采用以 10 为底的对数刻度，标出同一批文件的 6 种常用结果。耗时采用从零开始的线性刻度，每条线连接同一版本、同一进程模式下 9 个中位数的最小值和最大值。单次波动和 p95 请看上表。
 
